@@ -1,5 +1,5 @@
 /* STO Recovery App – Gandhinagar Division · version 2 · Developed by Mehul Ranavasiya */
-var APP_VER = '2.36', API_NEED = '2.36';   // API_NEED = version of Code.gs this app needs
+var APP_VER = '2.38', API_NEED = '2.38';   // API_NEED = version of Code.gs this app needs
 var API_URL = (window.APP_CONFIG && window.APP_CONFIG.apiUrl) || '';
 var S = { meta: null, role: '', unit: '', sto: '', pin: '', by: '', d: null, stack: [], screen: '', head: null, cur: null,
           catF: '', ledF: 'todo', listMode: 'rec', listF: 'all', catSel: '', recMode: '', actType: '', fld: {} };
@@ -34,7 +34,7 @@ function api(fn) {
   var args = [].slice.call(arguments, 1);
   if (S.staff) {                                           // staff: every save carries the staff ID; reads use the staff role
     args = args.map(function (a) { return a && typeof a === 'object' && !Array.isArray(a) && 'pin' in a ? Object.assign({}, a, { staff: S.staff.id }) : a; });
-    if ((fn === 'getCases' || fn === 'getHistory') && args[args.length - 1] === 'sto') args[args.length - 1] = 'staff|' + S.staff.id;
+    if ((fn === 'getCases' || fn === 'getHistory' || fn === 'getSetoff') && args[args.length - 1] === 'sto') args[args.length - 1] = 'staff|' + S.staff.id;
   }
   if (!API_URL || /PASTE_WEB_APP_URL/.test(API_URL)) return Promise.reject('App link not set. Ask the Division office (config.js).');
   return fetch(API_URL, { method: 'POST', credentials: 'omit', redirect: 'follow', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ fn: fn, args: args }) })
@@ -45,11 +45,12 @@ function api(fn) {
 
 /* ---------------- navigation ---------------- */
 var VIEWS = ['sStart', 'sLogin', 'sRole', 'sHome', 'sCat', 'sCatForm', 'sLedger', 'sList', 'sRec', 'sAct', 'sCase', 'sAdmin', 'sDash', 'sOff', 'sRev', 'sLists', 'sCorr',
-             'sStaffLogin', 'sStaff', 'sAlloc', 'sNewMon', 'sWork', 'sCmp'];
+             'sStaffLogin', 'sStaff', 'sAlloc', 'sNewMon', 'sWork', 'sCmp', 'sSo', 'sSoG', 'sSoF', 'sSoRep'];
 var REFRESH = {
   sHome: function () { renderHome(); }, sCat: function () { renderCat(); }, sLedger: function () { renderLedger(); },
   sList: function () { renderList(); }, sCase: function () { if (S.cur) openCase(S.cur.demandId, true); }, sDash: function () { renderReport(); },
-  sAlloc: function () { renderAlloc(); }, sStaff: function () { if (!STF.edit) renderStaff(); }
+  sAlloc: function () { renderAlloc(); }, sStaff: function () { if (!STF.edit) renderStaff(); },
+  sSo: function () { renderSo(); }, sSoG: function () { renderSoG(); }
 };
 /** head: {mode:'hero'|'heroSm'|'bar', t, s, k(kpis html)} */
 function show(id, head, opt) {
@@ -215,14 +216,13 @@ function renderStanding() {
 function renderToday() {
   var el = $('todayW'); if (!S.d || !S.d.cases) { el.classList.add('hide'); return; }
   var w = work(), F = (S.meta && S.meta.freshDays) || 7, SD = S.d.setoffDays || 3, today = S.d.today, cut3 = sinceCut3();
-  var od = w.filter(function (c) { return c.ledgerGroup === 'A' && c.adjSince && daysAgo(c.adjSince) >= SD; }), odAmt = od.reduce(function (a, c) { return a + (Number(c.adjustable) || 0); }, 0);
-  var st = w.filter(function (c) { return !c.ledgerOn || daysAgo(c.ledgerOn) >= F; });
+  var so = soSum();
   var na = w.filter(function (c) { var l = lastAct(c); return !l || l < cut3; }).sort(function (a, b) { return b.balance - a.balance; });
   var pc = 0; S.d.cases.forEach(function (c) { if (c.catStatus === 'decide' || c.catStatus === 'confirm') pc++; });
   var items = [
-    { k: 'r', t: 'Set off adjustable amount', s: od.length ? od.length + ' case' + (od.length > 1 ? 's' : '') + ' · ₹' + short(odAmt) + ' adjustable for ' + SD + '+ days' : 'Nothing waiting for set-off', n: od.length, go: "S.ty='all';S.ledF='adj';openLedger()" },
-    { k: 'a', t: 'Check ledgers', s: st.length ? st.length + ' Recoverable case' + (st.length > 1 ? 's' : '') + ' not checked in ' + F + ' days' : 'All ledgers checked in the last ' + F + ' days', n: st.length, go: "S.ty='all';S.ledF='stale';openLedger()" },
+    { k: 'r', t: 'Ledger set-off', s: !so ? 'Loading…' : so.n ? so.n + ' GSTIN' + (so.n > 1 ? 's' : '') + ' · ₹' + short(so.amt) + ' can be set off now' : 'Nothing to set off', n: so ? so.n : 0, go: "S.soTab='open';openSetoff()" },
     { k: 'y', t: 'No action for 3 months', s: na.length ? na.length + ' case' + (na.length > 1 ? 's' : '') + ' · biggest ₹' + short(na[0].balance) + ' – ' + esc(na[0].name) : 'Every case has an action in the last 3 months', n: na.length, go: "S.ty='all';S.since=3;openList('act');S.listF='since';renderList()" }];
+  if (so && so.re) items.splice(1, 0, { k: 'a', t: 'Reasons to re-confirm', s: so.re + ' GSTIN' + (so.re > 1 ? 's' : '') + ' · reason older than a month', n: so.re, go: "S.soTab='open';openSetoff()" });
   if (!S.d.locked) items.push({ k: 'g', t: 'Confirm categories', s: pc ? pc + ' case' + (pc > 1 ? 's' : '') + ' to confirm / decide' : 'All ' + S.d.cases.length + ' cases done', n: pc, go: 'openCat()' });
   var done = items.filter(function (x) { return !x.n; }).length;
   el.classList.remove('hide');
@@ -235,7 +235,7 @@ function sinceCut3() { var t = new Date(S.d.today || Date.now()); t.setMonth(t.g
 function renderHome() {
   $('whoName').textContent = S.by + ' · ' + S.unit + ' · ' + S.sto + (S.staff ? ' · ' + S.d.cases.length + ' cases given by your STO' : '');
   $('whoBtn').innerHTML = ic('logout') + (S.staff ? ' Log out' : ' Change');
-  renderToday();
+  renderToday(); renderSoBar(); loadSo();
   if (S.staff) $('myStand').classList.add('hide'); else loadStanding();
   renderTeamCard();
   var cs = S.d.cases, w = work(), dec = 0, con = 0;
@@ -244,8 +244,8 @@ function renderHome() {
     $('tCat').innerHTML = '<b>' + (dec + con) + '</b>pending';
     $('tCatS').textContent = (dec ? dec + ' new to decide · ' : '') + con + ' to confirm';
   } else { $('tCat').innerHTML = '<b>' + cs.length + '</b>cases'; $('tCatS').textContent = 'Categories for ' + S.d.monthLabel; }
-  var toCheck = w.filter(function (c) { return !checkedToday(c); }).length;
-  $('tLed').innerHTML = '<b>' + toCheck + '</b>to check today';
+  var so = soSum();
+  $('tLed').innerHTML = so ? (so.n ? '<b>&#8377;' + short(so.amt) + '</b>can be set off' : '<b>0</b>to set off') : '';
   var rec = 0, acts = 0; cs.forEach(function (c) { rec += c.recovered; acts += c.actsMonth || 0; });
   $('tRec').innerHTML = '<b>&#8377;' + short(rec) + '</b>this month';
   $('tAct').innerHTML = '<b>' + acts + '</b>this month';
@@ -391,8 +391,24 @@ function saveCat() {
 /* ---------------- ledger ---------------- */
 var GROUPS = { A: ['LA', 'Adjustable now'], P: ['LP', 'PMT-09 needed'], C: ['LC', 'Credit only · demand is int./penalty'],
   B: ['LB', 'Break-up needed'], N: ['LN', 'No balance'], U: ['LU', 'Not checked'] };
+function headCalc(brk, led, bal) {
+  var H4 = ['I', 'C', 'S', 'X'], remT = {}, remO = {}, left = {}, cr = {}, fromCash = 0, fromCredit = 0, taxAll = 0;
+  H4.forEach(function (h, i) {
+    var d = (brk.h && brk.h[h]) || [0, 0, 0, 0, 0], tax = Number(d[0]) || 0, oth = (Number(d[1]) || 0) + (Number(d[2]) || 0) + (Number(d[3]) || 0) + (Number(d[4]) || 0);
+    var cash = Number(led.cash[i]) || 0, uO = Math.min(cash, oth), uT = Math.min(cash - uO, tax);
+    remO[h] = oth - uO; remT[h] = tax - uT; left[h] = cash - uO - uT; fromCash += uO + uT; taxAll += tax; cr[h] = Number((led.cr || [])[i]) || 0;
+  });
+  var pay = function (a, b) { var x = Math.min(cr[a], remT[b]); cr[a] -= x; remT[b] -= x; fromCredit += x; };
+  pay('C', 'C'); pay('S', 'S'); pay('X', 'X'); pay('C', 'I'); pay('S', 'I'); pay('I', 'I'); pay('I', 'C'); pay('I', 'S');
+  var rest = H4.reduce(function (a, h) { return a + remT[h] + remO[h]; }, 0), spare = H4.reduce(function (a, h) { return a + left[h]; }, 0);
+  fromCash = Math.min(fromCash, bal); fromCredit = Math.min(fromCredit, bal - fromCash);
+  var adj = fromCash + fromCredit, wrong = Math.min(spare, rest, Math.max(0, bal - adj));
+  var sum = function (a) { return (a || []).reduce(function (t, x) { return t + (Number(x) || 0); }, 0); }, credit = sum(led.cr);
+  return { group: adj > 0 ? 'A' : wrong > 0 ? 'P' : credit > 0 ? 'C' : 'N', adjustable: adj, fromCash: fromCash, fromCredit: fromCredit, wrong: wrong, taxDue: taxAll, heads: true, credit: credit, cash: sum(led.cash) };
+}
 function ledgerCalc(o) {
   var bal = Math.max(0, Number(o.balance) || 0);
+  if (o.brk && o.brk.h && o.led && o.led.cash) return headCalc(o.brk, o.led, bal);
   if ((o.cash === '' || o.cash == null) && (o.credit === '' || o.credit == null)) return { group: 'U', adjustable: 0, fromCash: 0, fromCredit: 0, wrong: 0, taxDue: null };
   var cash = Number(o.cash) || 0, credit = Number(o.credit) || 0;
   var has = [o.tax, o.interest, o.penalty].some(function (x) { return x !== '' && x != null; });
@@ -406,6 +422,7 @@ function ledgerCalc(o) {
 function ledChip(c) { var g = GROUPS[c.ledgerGroup || 'U'] || GROUPS.U; return '<span class="lg ' + g[0] + '">' + g[1] + (c.ledgerGroup === 'A' ? ' ₹' + short(c.adjustable) : '') + '</span>'; }
 function ledAge(c) {
   if (!c.ledgerOn) return '<b style="color:#C33441">never checked</b>';
+  if (c.boLed) return 'BOWeb ' + esc(String(c.boLed.on || '').slice(0, 5));
   var d = daysAgo(c.ledgerOn);
   if (d === 0) return 'checked today'; if (d >= S.meta.freshDays) return '<b style="color:#C33441">not checked ' + d + ' days</b>';
   return 'last: ' + dmy(c.ledgerOn).slice(0, 5);
@@ -434,7 +451,7 @@ function ledRow(c) {
   var id = esc(c.demandId), cash = c.cash === '' ? '' : c.cash, cr = c.credit === '' ? '' : c.credit;
   var btn = checkedToday(c) ? '<button class="mb g" id="lb_' + id + '" onclick="ledSave(\'' + id + '\')">&#10003; Checked</button>'
     : (c.ledgerOn ? '<button class="mb" id="lb_' + id + '" onclick="ledSave(\'' + id + '\')">Same as<br>before</button>' : '<button class="mb f" id="lb_' + id + '" onclick="ledSave(\'' + id + '\')">Save</button>');
-  var head = (Number(cash) || 0) > 0 ? '' : ' hide';
+  var head = (Number(cash) || 0) > 0 && !c.boLed ? '' : ' hide';
   return '<div class="lr" id="lr_' + id + '"><div class="t"><span class="nm" onclick="openCase(\'' + id + '\')">' + esc(c.name) + ' &#8250;' + idLine(c) + '</span><small>Bal &#8377;' + short(c.balance) + '<br>' + ledAge(c) + '</small></div>' +
     '<div class="f"><div><label>Cash (&#8377;)</label><input id="lc_' + id + '" inputmode="numeric" value="' + cash + '" placeholder="0" oninput="ledEdit(\'' + id + '\')"></div>' +
     '<div><label>Credit (&#8377;)</label><input id="ld_' + id + '" inputmode="numeric" value="' + cr + '" placeholder="0" oninput="ledEdit(\'' + id + '\')"></div>' + btn + '</div>' +
@@ -612,6 +629,215 @@ function saveRec() {
   send(false);
 }
 
+
+/* ================= LEDGER SET-OFF (GSTIN-wise) – STO / staff ================= */
+var SO = {};
+function soRole() { return 'sto'; }                           // api() turns it into the staff role
+function soSum() {
+  if (!S.so || !S.so.list) return null;
+  var n = 0, amt = 0, re = 0;
+  S.so.list.forEach(function (g) { if (g.status === 'open' && g.possible > 0) { n++; amt += g.possible; } if (g.status === 'open' && g.reason && !g.reason.valid) re++; });
+  return { n: n, amt: amt, re: re, asOn: soAsOn() };
+}
+function soAsOn() { var a = ''; (S.so && S.so.list || []).forEach(function (g) { if (g.asOn && (!a || g.asOn > a)) a = g.asOn; }); return a; }
+function loadSo(then) {
+  if (!S.d || S.role !== 'sto') return;
+  var key = 'so|' + S.unit + '|' + S.sto + '|' + (S.staff ? S.staff.id : '');
+  if (!S.so) { try { var c = JSON.parse(recall(key) || 'null'); if (c && c.list) S.so = c; } catch (e) {} }
+  api('getSetoff', S.unit, S.sto, S.pin, soRole()).then(function (d) {
+    S.so = d; store(key, JSON.stringify(d));
+    if (S.screen === 'sHome') { renderToday(); renderSoBar(); var so = soSum(); $('tLed').innerHTML = so.n ? '<b>&#8377;' + short(so.amt) + '</b>can be set off' : '<b>0</b>to set off'; soBeep(); }
+    if (S.screen === 'sSo') renderSo(); if (S.screen === 'sSoG') renderSoG();
+    if (then) then();
+  }).catch(function () {});
+}
+function renderSoBar() {
+  var el = $('soBar'), so = soSum(); if (!el) return;
+  if (!so || !so.n) { el.classList.add('hide'); return; }
+  el.classList.remove('hide');
+  el.innerHTML = '<i class="sdot w"></i><div><b>&#8377;' + short(so.amt) + ' can be set off now</b><span>' + so.n + ' GSTIN' + (so.n > 1 ? 's' : '') + (so.asOn ? ' · ledger as on ' + esc(so.asOn.slice(0, 5)) : '') + '</span></div><span class="go">Open &#8250;</span>';
+}
+/* one beep a day after login, when something can be set off (sound needs a tap first – the login tap) */
+var AUD = null;
+function audioUnlock() { try { if (!AUD) AUD = new (window.AudioContext || window.webkitAudioContext)(); if (AUD.state === 'suspended') AUD.resume(); } catch (e) {} }
+document.addEventListener('pointerdown', audioUnlock, true);
+function soSoundOn() { return recall('soSound') !== 'off'; }
+function soBeep() {
+  var so = soSum(), k = 'soBeep|' + S.unit + '|' + S.sto + '|' + (S.staff ? S.staff.id : '');
+  if (!so || !so.n || !soSoundOn() || recall(k) === S.d.today) return;
+  try {
+    if (!AUD || AUD.state !== 'running') return;
+    [0, 0.22].forEach(function (t0) { var o = AUD.createOscillator(), g = AUD.createGain(); o.type = 'sine'; o.frequency.value = 880; o.connect(g); g.connect(AUD.destination);
+      var t = AUD.currentTime + t0; g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.25, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.16); o.start(t); o.stop(t + 0.18); });
+    store(k, S.d.today);
+  } catch (e) {}
+}
+function soToggleSound() { store('soSound', soSoundOn() ? 'off' : 'on'); renderSo(); toast(soSoundOn() ? 'Sound on' : 'Sound off'); }
+
+var HN = { I: 'IGST', C: 'CGST', S: 'SGST', X: 'Cess' };
+function soLedLine(g) {
+  var L = g.ledger, p = [];
+  if (L.heads) { ['Credit', 'Cash'].forEach(function (k) { var a = k === 'Cash' ? L.cash : L.cr; ['I', 'C', 'S', 'X'].forEach(function (h, i) { if (a[i] > 0) p.push(k + ' ' + HN[h] + ' ' + short(a[i])); }); }); }
+  else { if (L.cr[0] > 0) p.push('Credit ' + short(L.cr[0])); if (L.cash[0] > 0) p.push('Cash ' + short(L.cash[0])); }
+  return p.length ? p.join(' · ') : 'No balance left';
+}
+function soStale(g) { return g.ageDays != null && g.ageDays >= 2 ? ' <span class="sopl amb">balance ' + g.ageDays + ' days old</span>' : ''; }
+function openSetoff() {
+  if (!S.soTab) S.soTab = 'open';
+  show('sSo', { mode: 'bar', t: 'Ledger Set-off', s: S.unit + ' · ' + S.sto });
+  renderSo(); loadSo();
+}
+function renderSo() {
+  var el = $('sSo'); if (!S.so) { el.innerHTML = '<div class="empty">Loading…</div>'; return; }
+  var L = S.so.list, open = L.filter(function (g) { return g.status === 'open' && (g.possible > 0 || g.wrong > 0); }),
+      why = L.filter(function (g) { return g.status === 'reason' || g.status === 'lost'; }), done = S.so.done || [];
+  var tabs = [['open', 'Open', open.length], ['why', 'Reason given', why.length], ['done', 'Done', done.length]];
+  var asOn = soAsOn(), h = '<div class="sohd"><span>' + (asOn ? 'Ledger as on <b>' + esc(asOn) + '</b>' : 'No ledger balance yet') + '</span><button class="lnk" style="width:auto;margin:0;padding:0" onclick="soToggleSound()">' + (soSoundOn() ? '&#128276; Sound on' : '&#128277; Sound off') + '</button></div>';
+  h += '<div class="pills" style="padding:0 16px">' + tabs.map(function (t) { return '<button class="pill' + (S.soTab === t[0] ? ' on' : '') + '" onclick="S.soTab=\'' + t[0] + '\';renderSo()">' + t[1] + ' ' + t[2] + '</button>'; }).join('') + '</div>';
+  var card = function (g, i) {
+    var dem = g.demands, pend = dem.reduce(function (a, d) { return a + d.balance; }, 0), others = dem.filter(function (d) { return !d.mine; });
+    var amt = g.possible > 0 ? '<b>&#8377;' + short(g.possible) + '</b><small>can set off</small>' : '<b class="amb">&#8377;' + short(g.wrong) + '</b><small>PMT-09 first</small>';
+    var tag = g.status === 'lost' ? '<span class="sopl red">Lost – ledger already used</span>' : g.status === 'reason' ? '<span class="sopl blu">' + esc(g.reason.reason) + ' · till ' + esc(g.reason.till) + '</span>' : '';
+    var who = dem.filter(function (d) { return d.allocName; }).map(function (d) { return d.allocName; }).filter(function (v, k, a) { return a.indexOf(v) === k; });
+    return '<div class="soc" onclick="openSoG(' + i + ')"><div class="sog">' + (g.status === 'open' && g.possible > 0 ? '<i class="sdot"></i>' : '<i class="sdot off"></i>') + '<div class="t"><b>' + esc(g.name) + '</b><span>' + esc(g.gstin) + ' · ' + dem.length + ' demand' + (dem.length > 1 ? 's' : '') + ' · &#8377;' + short(pend) + '</span></div><div class="a">' + amt + '</div></div>' +
+      '<div class="sol">' + esc(soLedLine(g)) + (g.status === 'open' && g.openDays ? ' · open ' + g.openDays + ' d' : '') + soStale(g) + (who.length && !S.staff ? ' ' + who.map(function (n) { return '<span class="sopl blu">' + esc(n) + '</span>'; }).join(' ') : '') +
+      (g.status === 'open' && g.reason && !g.reason.valid ? ' <span class="sopl amb">re-confirm reason</span>' : '') + (tag ? ' ' + tag : '') + (others.length && S.staff ? ' <span class="sopl">' + others.length + ' more demand with others</span>' : '') + '</div></div>';
+  };
+  SO.view = S.soTab === 'why' ? why : open;
+  if (S.soTab === 'done') h += done.length ? done.map(function (x) {
+      return '<div class="soc" style="cursor:default"><div class="sog"><i class="sdot ok"></i><div class="t"><b>' + esc(x.name) + '</b><span>' + esc(x.demandId) + ' · ' + esc(x.date) + ' · Ref ' + esc(x.ref || '–') + '</span></div><div class="a"><b class="grn">&#8377;' + short(x.amount) + '</b><small>' + esc(x.mode) + '</small></div></div>' +
+        '<div class="sol">' + esc(x.by) + (x.remarks ? ' · ' + esc(x.remarks) : '') + ' <button class="mb" onclick="soCorrect(\'' + esc(x.demandId) + '\',\'' + esc(x.at) + '\')">Correct</button></div></div>'; }).join('')
+    : '<div class="empty">No set-off entered in ' + esc(S.so.monthLabel) + ' yet</div>';
+  else h += SO.view.length ? SO.view.map(card).join('') : '<div class="empty">' + (S.soTab === 'open' ? 'Nothing can be set off now. It appears here when the Division uploads the BOWeb ledger, or when you enter a ledger balance.' : 'No reasons given') + '</div>';
+  h += '<div class="hint" style="padding:10px 16px 24px">Balances come from the BOWeb ledger uploaded by the Division. No upload yet for a case? <button class="lnk" style="display:inline;width:auto;margin:0;padding:0" onclick="openLedger()">Enter the ledger balance yourself</button> – the next upload replaces it.</div>';
+  el.innerHTML = h;
+}
+function soG() { return SO.g; }
+function openSoG(i) {
+  SO.g = SO.view[i]; var dm = SO.g.demands.filter(function (d) { return d.mine; });
+  SO.dem = (dm.find(function (d) { return d.possible > 0; }) || dm[0] || SO.g.demands[0]).demandId;
+  show('sSoG', { mode: 'bar', t: SO.g.name, s: SO.g.gstin + ' · ' + SO.g.demands.length + ' demand' + (SO.g.demands.length > 1 ? 's' : '') });
+  renderSoG();
+}
+function soHow(d, g) {
+  if (!d.how.length) return d.possible ? '' : (g.wrong ? '' : 'Nothing can be set off against this demand from what is left in the ledger.');
+  return d.how.map(function (x) {
+    if (x[0] === 'note') return '<span class="amb">Credit can be used only after the break-up is known</span>';
+    if (!x[1]) return x[0] + ' &#8377;' + inr(x[4]) + ' → ' + (x[3] === 'tax' ? 'tax part' : 'demand');
+    return x[0] + ' ' + HN[x[1]] + ' &#8377;' + inr(x[4]) + ' → ' + HN[x[2]] + ' ' + x[3];
+  }).join('<br>');
+}
+function renderSoG() {
+  var g = SO.g; if (!g) return;
+  var fresh = (S.so && S.so.list || []).find(function (x) { return x.gstin === g.gstin; }); if (fresh) g = SO.g = fresh;
+  var L = g.ledger, mine = g.demands.filter(function (d) { return d.mine; }), d = g.demands.find(function (x) { return x.demandId === SO.dem; }) || mine[0] || g.demands[0];
+  var h = '<div class="sec"><h4><i>' + ic('ledger') + '</i>Ledger<em>' + (g.src === 'BOWeb' ? 'BOWeb · ' : 'Entered by hand · ') + esc(g.asOn) + '</em></h4>';
+  if (L.heads) h += '<table class="bot"><tr><th></th><th>IGST</th><th>CGST</th><th>SGST</th><th>Cess</th></tr>' + [['Cash', L.cash], ['Credit', L.cr]].map(function (r) { return '<tr><td>' + r[0] + '</td>' + r[1].map(function (x) { return '<td>' + (x ? short(x) : '–') + '</td>'; }).join('') + '</tr>'; }).join('') + '</table>';
+  else h += '<div class="soln"><span>Cash</span><b>&#8377;' + inr(L.cash[0]) + '</b></div><div class="soln"><span>Credit</span><b>&#8377;' + inr(L.cr[0]) + '</b></div>';
+  if (L.spentAfter) h += '<div class="hint" style="margin-top:6px">&#8377;' + inr(L.spentAfter) + ' set off after this balance was read is already taken out.</div>';
+  h += soStale(g) ? '<div style="margin-top:6px">' + soStale(g) + '</div>' : '';
+  h += '</div>';
+  if (g.reason) h += '<div class="sec soprev' + (g.reason.valid ? '' : ' exp') + '"><b>Reason given earlier</b><div>' + esc(g.reason.reason) + (g.reason.remark ? ' – ' + esc(g.reason.remark) : '') + '</div><small>' + esc(g.reason.on) + ' by ' + esc(g.reason.by) + ' · ' + (g.reason.valid ? 'valid till ' : 'expired on ') + esc(g.reason.till) + '</small>' +
+    '<div class="two"><button class="btn" onclick="soConfirm()">Confirm</button><button class="btn sec2" onclick="openSoF(\'why\')">Change</button></div></div>';
+  h += '<div class="sec"><h4><i>' + ic('list') + '</i>Demand<em>oldest first</em></h4>';
+  if (mine.length > 1) h += '<select id="soDem" onchange="SO.dem=this.value;renderSoG()">' + mine.map(function (x) { return '<option value="' + esc(x.demandId) + '"' + (x.demandId === d.demandId ? ' selected' : '') + '>' + esc(x.demandId) + ' · ' + esc(x.date) + ' · ₹' + short(x.possible) + '</option>'; }).join('') + '</select>';
+  h += '<div class="soln"><span>' + esc(d.demandId) + ' · ' + esc(d.date) + '</span><b>pending &#8377;' + short(d.balance) + '</b></div>' +
+    '<div class="sobig"><span>Can set off now</span><b>&#8377;' + inr(d.possible) + '</b></div>';
+  var how = soHow(d, g); if (how) h += '<div class="sohow"><b>How</b><br>' + how + '</div>';
+  if (g.wrong > 0) h += '<div class="sohow amb">Cash &#8377;' + inr(g.wrong) + ' is under another head – the taxpayer can move it with Form GST PMT-09, then it can be set off.</div>';
+  var others = g.demands.filter(function (x) { return !x.mine; });
+  if (others.length) h += '<div class="hint" style="margin-top:6px">' + others.map(function (x) { return esc(x.demandId) + ' is with ' + esc(x.allocName || x.sto); }).join(' · ') + ' – it uses the same ledger.</div>';
+  h += '</div><div class="savebar"><button class="btn" style="background:#1E8A4C" onclick="openSoF(\'done\')">' + ic('check') + ' Set-off done</button><button class="btn sec2 red" onclick="openSoF(\'why\')">Can\'t set off</button></div>';
+  $('sSoG').innerHTML = h;
+}
+function soConfirm() {
+  var g = SO.g; busy(true);
+  api('saveSetoffReason', { unit: S.unit, sto: S.sto, pin: S.pin, by: S.by, gstin: g.gstin, reason: g.reason.reason, remark: g.reason.remark, confirm: true })
+    .then(function () { busy(false); toast('Reason confirmed for ' + S.so.reasonDays + ' days ✓'); loadSo(function () { goBack(); }); })
+    .catch(function (e) { busy(false); toast(String(e)); });
+}
+/* ---- forms: set-off done / reason ---- */
+function openSoF(kind) {
+  SO.kind = kind; SO.dup = false; SO.date = todayIso(); SO.calOpen = false;
+  var g = SO.g, d = g.demands.find(function (x) { return x.demandId === SO.dem; }) || g.demands[0];
+  SO.d = d; SO.doneBy = S.sto;
+  show('sSoF', { mode: 'bar', t: kind === 'done' ? 'Set-off done' : 'Can\'t set off', s: (kind === 'done' ? d.demandId + ' · ' : '') + g.name });
+  var h = '';
+  if (kind === 'done') {
+    h = (S.staff ? '<div class="ban info" style="margin:12px 16px 0">Entered by <b>' + esc(S.by) + '</b></div>' : '') +
+      '<div class="sec"><label>Amount set off (&#8377;)</label><input id="soAmt" inputmode="numeric" value="' + (d.possible ? inr(d.possible) : '') + '" oninput="soPart()"><div id="soPart" class="hint"></div>' +
+      '<label>Reference number</label><input id="soRef" placeholder="Set-off order / DRC reference">' +
+      '<label>Date of set-off</label><button class="datebtn" id="soDateB" onclick="SO.calOpen=!SO.calOpen;soCal()"></button><div id="soCal"></div>';
+    if (S.staff) {
+      var u = (S.meta.units || []).find(function (x) { return x.name === S.unit; }) || { stos: [] };
+      h += '<label>Set-off done on BOWeb by (STO)</label><select id="soBy">' + u.stos.map(function (x) { return '<option value="' + esc(x.name) + (x.stoName ? ' · ' + esc(x.stoName) : '') + '"' + (x.name === S.sto ? ' selected' : '') + '>' + esc(x.name) + (x.stoName ? ' · ' + esc(x.stoName) : '') + '</option>'; }).join('') + '</select>';
+    }
+    h += '<label>Remarks (optional)</label><input id="soRem" maxlength="200"></div>' +
+      '<div class="hint" style="padding:0 16px">Saved as a recovery (mode "Ledger set-off") – it counts in the Dashboard. A wrong entry can be corrected later from the Done tab.</div>';
+  } else {
+    var cur = g.reason ? g.reason.reason : '';
+    SO.why = cur;
+    h = '<div class="sec"><h4><i>' + ic('doc') + '</i>Reason<em>for all demands of this GSTIN · holds ' + S.so.reasonDays + ' days</em></h4><div class="sors" id="soRs"></div>' +
+      '<label>Remark' + ' <small id="soRemN">(optional)</small></label><textarea id="soWhyRem" rows="2" maxlength="300">' + esc(g.reason && g.reason.reason === cur ? g.reason.remark : '') + '</textarea></div>';
+  }
+  h += '<div id="soErr" class="err" style="margin:10px 16px"></div><div class="savebar"><button class="btn sec2" onclick="goBack()">Cancel</button><button class="btn" onclick="saveSoF()">Save</button></div>';
+  $('sSoF').innerHTML = h;
+  if (kind === 'done') { soCal(); soPart(); } else soRs();
+}
+function soRs() {
+  $('soRs').innerHTML = S.so.reasons.map(function (r, i) { return '<button class="' + (SO.why === r ? 'on' : '') + '" onclick="SO.why=S.so.reasons[' + i + '];soRs()"><i></i>' + esc(r) + (r === 'Ledger already used' ? '<em>goes to Lost</em>' : '') + '</button>'; }).join('');
+  $('soRemN').textContent = SO.why === 'Other' ? '(compulsory)' : '(optional)';
+}
+function soPart() {
+  var a = Number(numVal('soAmt')) || 0, p = SO.d.possible, el = $('soPart');
+  el.innerHTML = a && p && a < p ? 'Part of &#8377;' + inr(p) + ' · &#8377;' + inr(p - a) + ' stays open for this GSTIN' : a > SO.d.balance ? '<span class="amb">More than the balance pending (&#8377;' + inr(SO.d.balance) + ')</span>' : '';
+}
+/* small calendar that opens from the date button */
+function soCal() {
+  var min = monStart(), max = todayIso(), sel = SO.date;
+  $('soDateB').innerHTML = '&#128197; <b>' + dmy(sel) + '</b><em>' + (SO.calOpen ? 'Close ▴' : 'Change ▾') + '</em>';
+  if (!SO.calOpen) { $('soCal').innerHTML = ''; return; }
+  var ym = (SO.calM || sel.slice(0, 7)), y = +ym.slice(0, 4), m = +ym.slice(5, 7), first = new Date(y, m - 1, 1), days = new Date(y, m, 0).getDate(), lead = (first.getDay() + 6) % 7;
+  var p2 = function (n) { return ('0' + n).slice(-2); }, cells = '';
+  for (var i = 0; i < lead; i++) cells += '<span></span>';
+  for (var dd = 1; dd <= days; dd++) { var iso = y + '-' + p2(m) + '-' + p2(dd), ok = iso >= min && iso <= max;
+    cells += '<button' + (ok ? ' onclick="SO.date=\'' + iso + '\';SO.calOpen=false;soCal()"' : ' disabled') + ' class="' + (iso === sel ? 's' : iso === max ? 't' : '') + '">' + dd + '</button>'; }
+  var prev = m === 1 ? (y - 1) + '-12' : y + '-' + p2(m - 1), next = m === 12 ? (y + 1) + '-01' : y + '-' + p2(m + 1);
+  var name = first.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
+  $('soCal').innerHTML = '<div class="socal"><div class="h"><button ' + (prev + '-31' < min ? 'disabled' : 'onclick="SO.calM=\'' + prev + '\';soCal()"') + '>‹</button><b>' + name + '</b><button ' + (next + '-01' > max ? 'disabled' : 'onclick="SO.calM=\'' + next + '\';soCal()"') + '>›</button></div>' +
+    '<div class="d"><i>M</i><i>T</i><i>W</i><i>T</i><i>F</i><i>S</i><i>S</i>' + cells + '</div></div>';
+}
+function saveSoF() {
+  var e = $('soErr'); e.textContent = ''; var g = SO.g;
+  if (SO.kind === 'done') {
+    var a = numVal('soAmt'), ref = $('soRef').value.trim();
+    if (!isNum(a) || !(Number(a) > 0)) { e.textContent = 'Please enter the amount set off.'; return; }
+    if (!ref) { e.textContent = 'Please enter the reference number.'; return; }
+    var p = { unit: S.unit, sto: S.sto, pin: S.pin, by: S.by, demandId: SO.d.demandId, amount: a, date: SO.date, ref: ref, remarks: $('soRem').value, confirmDup: SO.dup };
+    if (S.staff) p.doneBy = $('soBy').value;
+    busy(true);
+    api('saveSetoff', p).then(function (n) { busy(false); replaceCase(n); toast('Set-off saved ✓'); S.so = null; S.soTab = 'done'; loadSo(); S.stack.pop(); goBack(); })
+      .catch(function (err) { busy(false); err = String(err);
+        if (err.indexOf('DUP|') === 0) { var x = JSON.parse(err.slice(4)); SO.dup = true; e.innerHTML = 'A recovery of &#8377;' + inr(x.amount) + ' on ' + esc(x.date) + ' is already recorded for this demand (ref ' + esc(x.ref || '–') + ', by ' + esc(x.by) + '). If this is a separate set-off, tap Save again.'; }
+        else e.textContent = err; });
+  } else {
+    var rem = $('soWhyRem').value.trim();
+    if (!SO.why) { e.textContent = 'Please select a reason.'; return; }
+    if (SO.why === 'Other' && rem.length < 3) { e.textContent = 'Reason "Other": please write a short remark.'; return; }
+    busy(true);
+    api('saveSetoffReason', { unit: S.unit, sto: S.sto, pin: S.pin, by: S.by, gstin: g.gstin, reason: SO.why, remark: rem })
+      .then(function () { busy(false); toast('Reason saved ✓'); loadSo(); S.stack.pop(); goBack(); })
+      .catch(function (err) { busy(false); e.textContent = err; });
+  }
+}
+/* correct / withdraw a set-off entry (same correction screen as recoveries) */
+function soCorrect(id, at) {
+  var c = caseById(id); if (!c) { toast('Case not found – please refresh.'); return; }
+  S.cur = c; busy(true);
+  api('getHistory', S.unit, S.sto, S.pin, id, 'sto').then(function (h) { busy(false); S.hist = h; openCorr('rec', at); })
+    .catch(function (e) { busy(false); toast(String(e)); });
+}
+
 /* ---------------- STO corrects own entry ---------------- */
 var CORR = {};
 function openCorr(kind, id) {
@@ -653,7 +879,7 @@ function saveCorr() {
   if (!ed && !confirm('Delete this entry? It will stay in the history as "Deleted".')) return;
   busy(true);
   api('correctEntry', p).then(function (n) {
-    busy(false); replaceCase(n); toast(ed ? 'Correction saved ✓' : 'Entry deleted ✓'); goBack();
+    busy(false); replaceCase(n); toast(ed ? 'Correction saved ✓' : 'Entry deleted ✓'); goBack(); if (S.so) loadSo();
     api('getCases', S.unit, S.sto, S.pin, 'sto').then(function (d) { S.d = d; cachePut(); S.cur = caseById(n.demandId) || S.cur; if (REFRESH[S.screen]) REFRESH[S.screen](); }).catch(function () {});
     if (S.screen === 'sRec') openRec(n.demandId); else if (S.screen === 'sAct') loadActHist(n.demandId);
   }).catch(function (err) { busy(false); e.textContent = err; });
@@ -774,7 +1000,14 @@ function renderHubLedger() {
   var c = S.cur, ro = S.role !== 'sto' || c.cat !== 'Recoverable';
   if (c.cat !== 'Recoverable') { $('hubLedger').classList.add('hide'); return; }
   $('hubLedger').classList.remove('hide');
-  HUB = { cash: c.cash === '' ? '' : String(c.cash), credit: c.credit === '' ? '' : String(c.credit), head: c.cashHead || 'Yes', reason: c.notAdj || '' };
+  var keepMan = HUB.man && HUB.id === c.demandId;
+  HUB = { cash: c.cash === '' ? '' : String(c.cash), credit: c.credit === '' ? '' : String(c.credit), head: c.cashHead || 'Yes', reason: c.notAdj || '', id: c.demandId, man: keepMan };
+  if (c.boLed && !HUB.man) {
+    $('hubLedger').innerHTML = '<h4><i>' + ic('ledger') + '</i>Ledger balance<em>BOWeb · ' + esc(c.boLed.on) + '</em></h4>' + boLedTable(c.boLed) + '<div id="hubRes"></div>' +
+      (ro ? '' : '<div class="hint" style="margin-top:8px">Fetched by the Division from BOWeb – nothing to enter. <button class="lnk" style="display:inline;width:auto;margin:0;padding:0" onclick="HUB.man=true;HUB.id=S.cur.demandId;renderHubLedger()">Have a newer balance? Enter it</button></div>');
+    $('hubRes').innerHTML = resBox(ledgerCalc({ balance: c.balance, cash: c.cash, credit: c.credit, tax: c.tax, interest: c.interest, penalty: c.penalty, brk: c.boBrk, led: c.boLed }), c);
+    return;
+  }
   $('hubLedger').innerHTML = '<h4><i>' + ic('ledger') + '</i>Ledger check<em>' + (c.ledgerOn ? ledAge(c).replace(/<[^>]+>/g, '') : 'never checked') + '</em></h4>' +
     (ro ? '<div class="hint">Cash &#8377;' + inr(c.cash) + ' · Credit &#8377;' + inr(c.credit) + (c.notAdj ? '<br>Reason not adjusted: ' + esc(c.notAdj) : '') + '</div><div id="hubRes"></div>' :
     '<div class="row2"><div><label>Cash ledger (all heads)</label><input id="hCash" inputmode="numeric" value="' + HUB.cash + '" placeholder="0" oninput="hubCalc()"></div>' +
@@ -792,20 +1025,20 @@ function hubCalc() {
   var cash = ro ? c.cash : ($('hCash').value.replace(/[,\s]/g, '') || (c.cash === '' && $('hCred').value === '' ? '' : '0'));
   var cred = ro ? c.credit : ($('hCred').value.replace(/[,\s]/g, '') || (cash === '' ? '' : '0'));
   if (!ro) { $('hHeadW').classList.toggle('hide', !(Number(cash) > 0)); [].forEach.call($('hHead').children, function (b) { b.classList.toggle('on', b.getAttribute('data-v') === HUB.head); }); }
-  var r = ledgerCalc({ balance: c.balance, cash: cash, credit: cred, cashHead: HUB.head, tax: c.tax, interest: c.interest, penalty: c.penalty });
+  var r = ledgerCalc({ balance: c.balance, cash: cash, credit: cred, cashHead: HUB.head, tax: c.tax, interest: c.interest, penalty: c.penalty, brk: ro ? c.boBrk : '', led: ro ? c.boLed : '' });
   $('hubRes').innerHTML = resBox(r, c);
 }
 function resBox(r, c) {
   if (r.group === 'U') return '<div class="res U" style="margin:10px 0 0"><div class="h"><b>Ledger not checked yet</b></div></div>';
   var g = GROUPS[r.group], intPen = (Number(c.interest) || 0) + (Number(c.penalty) || 0), warn = '';
   if (r.group === 'A' && intPen > 0 && r.credit > r.fromCredit) warn = 'Interest + Penalty &#8377;' + inr(intPen) + ' cannot be paid from credit. Ask the taxpayer to pay it in cash.';
-  if (r.group === 'P') warn = 'Cash &#8377;' + inr(r.wrong) + ' is under a different head. Ask the taxpayer to transfer it with Form GST PMT-09, then adjust.';
-  if (r.group === 'C') warn = 'Credit &#8377;' + inr(r.credit) + ' cannot be used: the pending demand is interest / penalty. Ask for cash payment or use other recovery modes.';
+  if (r.group === 'P' || (r.heads && r.wrong > 0)) warn = (warn ? warn + '<br>' : '') + 'Cash &#8377;' + inr(r.wrong) + ' is under a different head. Ask the taxpayer to transfer it with Form GST PMT-09, then adjust.';
+  if (r.group === 'C') warn = 'Credit &#8377;' + inr(r.credit) + ' cannot be used: ' + (r.heads ? 'the demand left is interest / penalty, or the credit is under a head that cannot pay it (CGST credit cannot pay SGST and vice versa).' : 'the pending demand is interest / penalty.') + ' Ask for cash payment or use other recovery modes.';
   if (r.group === 'B') warn = 'Enter the demand break-up (Tax / Interest / Penalty) below to know how much credit can be used.';
   if (r.group === 'N') warn = 'No balance in the ledgers. Use other recovery modes.';
   return '<div class="res ' + r.group + '" style="margin:10px 0 0"><div class="h"><b>' + g[1].toUpperCase() + '</b>' + (r.group === 'A' ? '<span class="lg LA">Set off within ' + S.d.setoffDays + ' days</span>' : '') + '</div>' +
     (r.group === 'A' ? '<div class="amt">&#8377;' + inr(r.adjustable) + '</div><div class="ln"><span>From cash ledger</span><b>&#8377;' + inr(r.fromCash) + '</b></div>' +
-      '<div class="ln"><span>From credit (against tax only)</span><b>&#8377;' + inr(r.fromCredit) + '</b></div>' : '') + (warn ? '<div class="warn">' + warn + '</div>' : '') + '</div>';
+      '<div class="ln"><span>From credit (against tax only' + (r.heads ? ', head-wise' : '') + ')</span><b>&#8377;' + inr(r.fromCredit) + '</b></div>' : '') + (warn ? '<div class="warn">' + warn + '</div>' : '') + '</div>';
 }
 function hubSaveLedger() {
   var cash = $('hCash').value.replace(/[,\s]/g, '') || '0', cred = $('hCred').value.replace(/[,\s]/g, '') || '0';
@@ -822,6 +1055,13 @@ function renderHubBrk() {
   if (c.cat !== 'Recoverable') { $('hubBrk').classList.add('hide'); return; }
   $('hubBrk').classList.remove('hide');
   var v = function (k) { return c[k] === '' ? '' : c[k]; };
+  if (c.boBrk) {
+    var tot = boTot(c.boBrk), diff = Math.abs(tot - c.balance) > 1;
+    $('hubBrk').innerHTML = '<h4><i>' + ic('list') + '</i>Demand break-up<em>BOWeb · ' + esc(c.boBrk.on) + '</em></h4>' + boBrkTable(c.boBrk) +
+      '<div class="hint" style="margin-top:6px">' + (tot === 0 ? '<b style="color:#A1182B">BOWeb shows NIL closing balance for this demand.</b> Check whether it is paid and tell the Division.' :
+        'Closing balance on BOWeb &#8377;' + inr(tot) + (diff ? ' · <b style="color:#9A5B00">balance in this app &#8377;' + inr(c.balance) + '</b>' : ' <span style="color:#17663A">&#10003; same as app</span>')) + '<br>Taken from BOWeb by the Division – nothing to enter.</div>';
+    return;
+  }
   $('hubBrk').innerHTML = '<h4><i>' + ic('list') + '</i>Demand break-up<em>enter once</em></h4>' + (ro ? (has ? '<div class="row3" style="font-size:12.5px;margin-top:6px"><div>Tax<br><b>&#8377;' + short(c.tax) + '</b></div><div>Interest<br><b>&#8377;' + short(c.interest) + '</b></div><div>Penalty<br><b>&#8377;' + short(c.penalty) + '</b></div></div>' : '<div class="hint">Not entered.</div>') :
     '<div class="row3"><div><label>Tax</label><input id="bTax" inputmode="numeric" value="' + v('tax') + '" oninput="brkCheck()"></div><div><label>Interest</label><input id="bInt" inputmode="numeric" value="' + v('interest') + '" oninput="brkCheck()"></div><div><label>Penalty</label><input id="bPen" inputmode="numeric" value="' + v('penalty') + '" oninput="brkCheck()"></div></div>' +
     '<div class="hint" id="bChk"></div><button class="btn sm sec2" onclick="saveBrk()">Save break-up</button>');
@@ -838,6 +1078,24 @@ function saveBrk() {
   api('saveBreakup', { unit: S.unit, sto: S.sto, pin: S.pin, by: S.by, demandId: S.cur.demandId, tax: t, interest: i, penalty: p })
     .then(function (n) { busy(false); replaceCase(n); toast('Break-up saved ✓'); openCase(n.demandId, true); })
     .catch(function (e) { busy(false); toast(String(e)); });
+}
+
+var BO_H = [['I', 'IGST'], ['C', 'CGST'], ['S', 'SGST'], ['X', 'Cess']];
+function boTot(b) { var t = 0; BO_H.forEach(function (h) { (b.h[h[0]] || []).forEach(function (x) { t += Number(x) || 0; }); }); return t; }
+function boBrkTable(b) {
+  var T = [0, 0, 0, 0], rows = BO_H.filter(function (h) { return b.h[h[0]]; }).map(function (h) {
+    var d = b.h[h[0]], o = [d[0], d[1], d[2] + d[3] + d[4]], tot = o[0] + o[1] + o[2];
+    o.concat([tot]).forEach(function (x, i) { T[i] += x; });
+    return '<tr><td>' + h[1] + '</td>' + o.concat([tot]).map(function (x) { return '<td>' + (x ? short(x) : '–') + '</td>'; }).join('') + '</tr>';
+  });
+  if (!rows.length) return '<div class="hint">All heads nil.</div>';
+  return '<table class="bot"><tr><th></th><th>Tax</th><th>Interest</th><th>Penalty / Fee</th><th>Total</th></tr>' + rows.join('') +
+    (rows.length > 1 ? '<tr class="t"><td>Total</td>' + T.map(function (x) { return '<td>' + short(x) + '</td>'; }).join('') + '</tr>' : '') + '</table>';
+}
+function boLedTable(l) {
+  var sum = function (a) { return a.reduce(function (t, x) { return t + (Number(x) || 0); }, 0); };
+  var row = function (n, a) { return '<tr><td>' + n + '</td>' + a.map(function (x) { return '<td>' + (x ? short(x) : '–') + '</td>'; }).join('') + '<td><b>' + short(sum(a)) + '</b></td></tr>'; };
+  return '<table class="bot"><tr><th></th><th>IGST</th><th>CGST</th><th>SGST</th><th>Cess</th><th>Total</th></tr>' + row('Cash', l.cash) + row('Credit', l.cr || [0, 0, 0, 0]) + '</table>';
 }
 
 /* ---------------- Unit Head / Admin ---------------- */
@@ -952,6 +1210,7 @@ function totals(rows, unit, type) {
   rowsF(rows, unit).forEach(function (r) { var f = pick(r, type); for (var k in G) G[k] += f[k] || 0; });
   return G;
 }
+function soRows(rows) { var o = { possible: 0, done: 0, why: 0, lost: 0, open: 0, open3: 0 }; rows.forEach(function (r) { if (r.so) for (var k in o) o[k] += r.so[k] || 0; }); return o; }
 function unitsOf(rows) { var u = []; rows.forEach(function (r) { if (u.indexOf(r.unit) < 0) u.push(r.unit); }); return u; }
 function renderReport() {
   var d = R.data; if (!d) return;
@@ -976,7 +1235,7 @@ function renderOverview() {
   html += '<div class="kgrid">';
   if (d.isCurrent) {
     html += '<div class="kb"><span>Cases updated (last ' + d.freshDays + ' days)</span><b>' + G.updated + ' / ' + G.cases + '</b></div>' +
-      '<div class="kb"><span>Ledgers checked today</span><b>' + G.ledgerToday + ' / ' + G.cases + '</b></div>';
+      (function () { var x = soRows(rowsF(d.rows)); return '<div class="kb"><span>Ledger set-off this month</span><b>&#8377;' + short(x.done) + ' / ' + short(x.possible) + '</b></div>'; })();
   } else html += '<div class="kb"><span>Recoverable cases</span><b>' + G.cases + '</b></div><div class="kb"><span>Pending demand</span><b>&#8377;' + short(G.pending) + '</b></div>';
   html += '<div class="kb"><span>Actions this month</span><b>' + G.actions + '</b></div>';
   if (d.isCurrent && !d.locked) {
@@ -1053,13 +1312,13 @@ function somCard() {
 function perfChart() {
   var d = R.data, byUnit = R.unit === 'all', pm = R.pm || 'rec';
   var items = byUnit
-    ? unitsOf(d.rows).map(function (u) { var g = totals(d.rows, u); g.lab = shortU(u); g.full = u; return g; })
-    : rowsF(d.rows).map(function (r) { var g = pick(r); g.lab = r.sto.replace('STO-', 'STO '); g.full = r.unit + ' · ' + r.sto; return g; });
+    ? unitsOf(d.rows).map(function (u) { var g = totals(d.rows, u); g.lab = shortU(u); g.full = u; g.so = soRows(rowsF(d.rows, u)); return g; })
+    : rowsF(d.rows).map(function (r) { var g = pick(r); g.lab = r.sto.replace('STO-', 'STO '); g.full = r.unit + ' · ' + r.sto; g.so = soRows([r]); return g; });
   items = items.filter(function (g) { return g.cases > 0; });
   items.forEach(function (g) {
     var chk = d.isCurrent ? g.cases - g.notChecked : g.cases - g.gU, tg = g.pending * d.targetPct / 100;
     if (pm === 'rec') { g.v = g.recovered; g.top = '&#8377;' + short(g.recovered); g.sub = (tg ? (g.recovered * 100 / tg).toFixed(1) : '0.0') + '% of target'; }
-    else if (pm === 'led') { g.v = g.cases ? chk / g.cases : 0; g.top = Math.round(g.v * 100) + '%'; g.sub = chk + ' / ' + g.cases + ' cases'; }
+    else if (pm === 'led') { g.v = g.so.possible ? g.so.done / g.so.possible : 0; g.top = g.so.possible ? Math.round(g.v * 100) + '%' : '–'; g.sub = g.so.possible ? short(g.so.done) + ' of ' + short(g.so.possible) : 'none possible'; }
     else { g.v = g.actions; g.top = String(g.actions); g.sub = (g.cases ? (g.actions / g.cases).toFixed(1) : '0') + ' per case'; }
   });
   items.sort(function (a, b) { return b.v - a.v; });
@@ -1078,9 +1337,9 @@ function perfChart() {
       '<text x="' + cx.toFixed(1) + '" y="' + (base + 28) + '" text-anchor="middle" font-size="8.2" fill="#8A8676">' + g.sub.replace(' cases', '').replace('% of target', '%') + '</text>';
   });
   var M = { rec: ['Recovery made', 'Amount recovered in ' + esc(d.monthLabel) + ' · small figure = % of target'],
-            led: ['Ledgers checked', (d.isCurrent ? 'Recoverable cases with ledger checked in the last ' + d.freshDays + ' days' : 'Recoverable cases with ledger status') + ' · small figure = checked / cases'],
+            led: ['Ledger set-off', '% set off of what was possible this month · small figure = set off of possible'],
             act: ['Actions taken', 'Actions recorded in ' + esc(d.monthLabel) + ' · small figure = actions per case'] };
-  var seg = [['rec', 'Recovery'], ['led', 'Ledgers'], ['act', 'Actions']].map(function (x) { return '<button class="' + (pm === x[0] ? 'on' : '') + '" onclick="setR(\'pm\',\'' + x[0] + '\')">' + x[1] + '</button>'; }).join('');
+  var seg = [['rec', 'Recovery'], ['led', 'Set-off'], ['act', 'Actions']].map(function (x) { return '<button class="' + (pm === x[0] ? 'on' : '') + '" onclick="setR(\'pm\',\'' + x[0] + '\')">' + x[1] + '</button>'; }).join('');
   return '<div class="chart pc"><div class="pch"><h4>' + ic('chart') + ' ' + (byUnit ? 'Unit-wise' : esc(R.unit) + ' · STO-wise') + ' performance</h4></div>' +
     '<div class="seg pcs">' + seg + '</div><div class="pcm"><b>' + M[pm][0] + '</b> · ' + M[pm][1] + '</div>' +
     (items.length ? '<svg width="100%" viewBox="0 0 ' + W + ' ' + H + '">' + svg + '</svg>' : '<div class="empty">No cases</div>') +
@@ -1109,7 +1368,7 @@ function shareSummary() {
   var d = R.data, G = totals(d.rows), tgt = G.pending * d.targetPct / 100, p = tgt ? G.recovered * 100 / tgt : 0;
   var lines = ['*Recovery Progress – ' + (R.unit === 'all' ? d.division : R.unit) + '*', d.monthLabel + (d.isCurrent ? ' · as on ' + d.asOn : ''), '',
     'Recovered: ₹' + short(G.recovered) + ' of ₹' + short(tgt) + ' target (' + p.toFixed(1) + '%)'];
-  if (d.isCurrent) lines.push('Cases updated (' + d.freshDays + ' days): ' + G.updated + '/' + G.cases, 'Ledgers checked today: ' + G.ledgerToday + '/' + G.cases);
+  if (d.isCurrent) lines.push('Cases updated (' + d.freshDays + ' days): ' + G.updated + '/' + G.cases, 'Ledger set-off this month: ₹' + short(soRows(rowsF(d.rows)).done) + ' of ₹' + short(soRows(rowsF(d.rows)).possible));
   lines.push('Actions this month: ' + G.actions);
   if (R.unit === 'all') {
     lines.push('', '*Unit-wise*');
@@ -1172,22 +1431,19 @@ function renderActions() {
   return html;
 }
 function renderLedgerTab() {
-  var d = R.data, G = totals(d.rows), max = Math.max(G.avail, G.adjustable, 1), html = '';
-  if (d.isCurrent) {
-    html += '<div class="funnel"><b class="t">Ledger set-off · ' + (R.unit === 'all' ? 'Division' : esc(R.unit)) + '</b>' +
-      '<div class="fr"><span>Available in ledgers</span><div class="fb"><i style="width:100%;background:#7F96D6"></i></div><b>&#8377;' + short(G.avail) + '</b></div>' +
-      '<div class="fr"><span>Adjustable now</span><div class="fb"><i style="width:' + Math.round(G.adjustable * 100 / max) + '%;background:#7FD39C"></i></div><b>&#8377;' + short(G.adjustable) + '</b></div>' +
-      '<div class="fr"><span>Adjusted this month</span><div class="fb"><i style="width:' + Math.min(100, Math.round(G.adjustedLedger * 100 / max)) + '%;background:#C9A46A"></i></div><b>&#8377;' + short(G.adjustedLedger) + '</b></div></div>' +
-      '<div class="gt"><div style="border-left-color:#2E9E5B"><b>' + cases(G.gA) + '</b><span><span class="dot g"></span>Adjustable now</span></div><div style="border-left-color:#E0A526"><b>' + cases(G.gP) + '</b><span><span class="dot a"></span>PMT-09 needed</span></div>' +
-      '<div style="border-left-color:#D64550"><b>' + cases(G.gC) + '</b><span><span class="dot r"></span>Credit only, int./penalty</span></div><div style="border-left-color:#999"><b>' + cases(G.notChecked) + '</b><span><span class="dot n"></span>Not checked ' + d.freshDays + '+ days</span></div></div>';
-  } else html += '<div class="note">' + esc(d.monthLabel) + ' (closed): ledger status at month end. Adjustable &#8377;' + short(G.adjustable) + ' · adjusted via ledger &#8377;' + short(G.adjustedLedger) + '.</div>';
-  var rows = rowsF(d.rows);
+  var d = R.data, rows = rowsF(d.rows), x = soRows(rows), max = Math.max(x.possible, 1), html = '';
+  html += '<div class="funnel"><b class="t">Ledger set-off · ' + (R.unit === 'all' ? 'Division' : esc(R.unit)) + ' · ' + esc(d.monthLabel) + '</b>' +
+    '<div class="fr"><span>Became possible</span><div class="fb"><i style="width:100%;background:#7F96D6"></i></div><b>&#8377;' + short(x.possible) + '</b></div>' +
+    '<div class="fr"><span>Set off</span><div class="fb"><i style="width:' + Math.round(x.done * 100 / max) + '%;background:#7FD39C"></i></div><b>&#8377;' + short(x.done) + '</b></div>' +
+    '<div class="fr"><span>Reason given</span><div class="fb"><i style="width:' + Math.round(x.why * 100 / max) + '%;background:#E0C27A"></i></div><b>&#8377;' + short(x.why) + '</b></div>' +
+    '<div class="fr"><span>Lost</span><div class="fb"><i style="width:' + Math.round(x.lost * 100 / max) + '%;background:#E08A93"></i></div><b>&#8377;' + short(x.lost) + '</b></div>' +
+    '<div class="fr"><span>Still open</span><div class="fb"><i style="width:' + Math.round(x.open * 100 / max) + '%;background:#D64550"></i></div><b>&#8377;' + short(x.open) + '</b></div></div>' +
+    '<div class="note">GSTIN-wise, from the BOWeb ledger (or a balance entered by the STO). ' + (d.soUpload ? 'Last BOWeb upload ' + esc(d.soUpload) + '.' : 'No BOWeb upload yet.') + '</div>';
   unitsOf(rows).forEach(function (u) {
-    html += '<div class="sumcard"><h5>' + esc(u) + '</h5><table class="sumt"><tr><th>STO</th>' + (d.isCurrent ? '<th>Checked today</th>' : '') + '<th>Adjustable</th><th>Adjusted</th>' + (d.isCurrent ? '<th>Pending ' + d.setoffDays + '+ days</th>' : '') + '</tr>';
+    html += '<div class="sumcard"><h5>' + esc(u) + '</h5><table class="sumt"><tr><th>STO</th><th>Possible</th><th>Set off</th><th>%</th><th>Open &gt; 3 d</th></tr>';
     rows.filter(function (r) { return r.unit === u; }).forEach(function (r) {
-      var f = pick(r);
-      html += '<tr><td>' + esc(r.sto) + '</td>' + (d.isCurrent ? '<td>' + f.ledgerToday + '/' + f.cases + '</td>' : '') + '<td>' + short(f.adjustable) + '</td><td>' + short(f.adjustedLedger) + '</td>' +
-        (d.isCurrent ? '<td' + (f.overdue ? ' class="zero0"' : '') + '>' + (f.overdue ? f.overdue + ' · ' + short(f.overdueAmt) : '0') + '</td>' : '') + '</tr>';
+      var f = r.so || { possible: 0, done: 0, open3: 0 };
+      html += '<tr><td>' + esc(r.sto) + '</td><td>' + short(f.possible) + '</td><td>' + short(f.done) + '</td><td>' + (f.possible ? Math.round(f.done * 100 / f.possible) + '%' : '–') + '</td><td' + (f.open3 ? ' class="zero0"' : '') + '>' + (f.open3 || '–') + '</td></tr>';
     });
     html += '</table></div>';
   });
@@ -1272,7 +1528,8 @@ var RV = { fit: true };
 function openReview(scope) {
   scope = scope === 'unit' ? offUnit() : 'ALL';
   busy(true);
-  api('getReview', S.role, S.ownUnit || '', S.pin, scope).then(function (d) {
+  Promise.all([api('getReview', S.role, S.ownUnit || '', S.pin, scope), api('getSetoffReport', S.role, S.ownUnit || '', S.pin).catch(function () { return null; })]).then(function (x) {
+    var d = x[0]; d.so = x[1];
     busy(false); RV.d = d; RV.html = scope === 'ALL' ? divSheet(d) : unitSheet(d, scope);
     RV.title = (scope === 'ALL' ? 'Division-Review-Sheet-' + d.division : 'Unit-Review-Sheet-' + scope).replace(/[^\w]+/g, '-') + '-' + d.monthLabel;
     show('sRev', { mode: 'bar', t: scope === 'ALL' ? 'Division Review Sheet' : 'Unit Review Sheet', s: (scope === 'ALL' ? 'Unit-wise · ' : scope + ' · STO-wise · ') + d.monthLabel });
@@ -1343,6 +1600,15 @@ function rvHead(d, title, sub, right) {
   return '<div class="hd"><img src="logo-badge-sm.png" alt=""><div><h1>' + title + '</h1><div class="s">' + sub + '</div></div><div class="r">' + right + '</div></div>';
 }
 function rvK(label, val, em, hl) { return '<div class="kb' + (hl ? ' hl' : '') + '"><span>' + label + '</span><b>' + val + '</b>' + (em ? '<em>' + em + '</em>' : '') + '</div>'; }
+function rvSo(d, unit, sto) {
+  var so = d.so, o = { possible: 0, done: 0, why: 0, lost: 0, open: 0, open3: 0, open3Amt: 0 }; if (!so) return null;
+  var ok = function (x) { return (!unit || x.unit === unit) && (!sto || x.sto === sto); };
+  so.stos.forEach(function (x) { if (ok(x)) { o.possible += x.possible; o.done += x.done; o.why += x.why; o.lost += x.lost; o.open += x.open; } });
+  so.open.forEach(function (x) { if (ok(x) && x.days > 3) { o.open3++; o.open3Amt += x.amount; } });
+  return o;
+}
+function rvSoCell(x) { return x && x.possible ? short(x.done) + ' / ' + short(x.possible) : '–'; }
+function rvSoOpen(x) { return x && x.open3 ? x.open3 + ' · ' + short(x.open3Amt) : '–'; }
 function rvGlance(d, o) {
   return '<div class="k">' +
     '<div class="kb hx"><span>Recovered in ' + esc(d.monthLabel) + '</span><b>' + rvR(o.rec) + '</b><em>of ' + rvR(o.tgt) + ' target · ' + o.p.toFixed(1) + '%</em><div class="bar"><i style="width:' + Math.min(100, o.p).toFixed(0) + '%"></i></div></div>' +
@@ -1350,7 +1616,7 @@ function rvGlance(d, o) {
     rvK('Pending demand', rvR(o.pend), 'Active ' + rvR(rvSum(o.act, function (c) { return c.p; })) + ' · Cancelled ' + rvR(rvSum(o.can, function (c) { return c.p; }))) +
     rvK('Target (' + d.targetPct + '% of pending)', rvR(o.tgt), 'Balance to target ' + rvR(Math.max(o.tgt - o.rec, 0))) +
     rvK('Cases updated · last ' + d.freshDays + ' days', o.upd + ' / ' + o.cases, rvP(o.upd, o.cases).toFixed(0) + '%') +
-    rvK('Ledgers checked · last ' + d.freshDays + ' days', o.led + ' / ' + o.cases, rvP(o.led, o.cases).toFixed(0) + '%') +
+    rvK('Ledger set-off · ' + esc(d.monthLabel), o.so ? rvR(o.so.done) : '–', o.so ? 'of ' + rvR(o.so.possible) + ' possible · ' + (o.so.possible ? Math.round(o.so.done * 100 / o.so.possible) : 0) + '%' : 'no data') +
     rvK('Actions this month', o.acts.length, 'on ' + o.covn + ' cases · coverage ' + o.cov.toFixed(0) + '%') +
     rvK('Adjustable in ledgers', rvR(o.adj), o.adjA.length + ' cases · ' + o.od.length + ' pending ' + d.setoffDays + '+ days') + '</div>';
 }
@@ -1377,6 +1643,7 @@ function rvModes(recs) { var m = {}; recs.forEach(function (r) { m[r.m] = m[r.m]
 /* ---- Unit Review Sheet (STO-wise) ---- */
 function unitSheet(d, unit) {
   var o = rvCalc(d, unit), F = d.freshDays, rank = d.rank.indexOf(unit) + 1, H = [];
+  o.so = rvSo(d, unit);
   var sc = o.stos.map(function (s) {
     var cs = o.W.filter(function (c) { return c.s === s; }), p = rvSum(cs, function (c) { return c.p; }), t = p * d.targetPct / 100, rc = rvSum(o.recs.filter(function (r) { return r.s === s; }), function (r) { return r.a; });
     var ac = o.acts.filter(function (a) { return a.s === s; }), covn = cs.filter(function (c) { return o.acted[c.id]; }).length, od = o.od.filter(function (c) { return c.s === s; });
@@ -1391,16 +1658,16 @@ function unitSheet(d, unit) {
   H.push('<div class="two"><div class="av">' + rvH2('B', 'Category position', 'all ' + o.all.length + ' cases') + rvCatTable(d, o.all) + '</div><div class="av">' + rvH2('C', 'Recovery by mode') +
     '<table><tr><th>Mode of recovery</th><th>Entries</th><th>Amount</th></tr>' + (modes.map(function (m) { return '<tr><td>' + esc(m[0]) + '</td><td>' + m[1] + '</td><td>' + rvR(m[2]) + '</td></tr>'; }).join('') || '<tr><td colspan="3" class="mut">No recovery this month</td></tr>') +
     '<tr class="tot"><td>Total</td><td>' + o.recs.length + '</td><td>' + rvR(o.rec) + '</td></tr></table></div></div>');
-  H.push(rvH2('D', 'STO scorecard', 'ranked by % of target') + '<table><tr><th>#</th><th class="l">STO</th><th>Cases</th><th>Pending</th><th>Target</th><th>Recovered</th><th>% Target</th><th>Actions</th><th>Coverage</th><th>Updated ' + F + 'd</th><th>Ledger ' + F + 'd</th><th>Set-off due</th><th>Last update</th></tr>' +
-    sc.map(function (x, i) {
-      return '<tr><td>' + (i + 1) + '</td><td class="l"><b>' + esc(x.sto) + '</b></td><td>' + x.cases + '</td><td>' + short(x.pend) + '</td><td>' + short(x.tgt) + '</td><td>' + short(x.rec) + '</td><td>' + x.p.toFixed(1) + '%</td><td' + rvRed(!x.acts) + '>' + x.acts + '</td><td' + rvRed(x.cov < 25) + '>' + x.cov.toFixed(0) + '%</td><td>' + x.upd + '/' + x.cases + '</td><td' + rvRed(!x.led) + '>' + x.led + '/' + x.cases + '</td><td' + rvRed(x.od) + '>' + (x.od ? x.od + ' · ' + short(x.odamt) : '–') + '</td><td>' + (x.last ? rvDmy(x.last).slice(0, 5) : '–') + '</td></tr>';
-    }).join('') + '<tr class="tot"><td></td><td class="l">Unit total</td><td>' + o.cases + '</td><td>' + short(o.pend) + '</td><td>' + short(o.tgt) + '</td><td>' + short(o.rec) + '</td><td>' + o.p.toFixed(1) + '%</td><td>' + o.acts.length + '</td><td>' + o.cov.toFixed(0) + '%</td><td>' + o.upd + '/' + o.cases + '</td><td>' + o.led + '/' + o.cases + '</td><td>' + (o.od.length ? o.od.length + ' · ' + short(o.odamt) : '–') + '</td><td></td></tr></table>');
+  H.push(rvH2('D', 'STO scorecard', 'ranked by % of target') + '<table><tr><th>#</th><th class="l">STO</th><th>Cases</th><th>Pending</th><th>Target</th><th>Recovered</th><th>% Target</th><th>Actions</th><th>Coverage</th><th>Updated ' + F + 'd</th><th>Set off / possible</th><th>Set-off open &gt;3d</th><th>Last update</th></tr>' +
+    sc.map(function (x, i) { x.so = rvSo(d, unit, x.sto);
+      return '<tr><td>' + (i + 1) + '</td><td class="l"><b>' + esc(x.sto) + '</b></td><td>' + x.cases + '</td><td>' + short(x.pend) + '</td><td>' + short(x.tgt) + '</td><td>' + short(x.rec) + '</td><td>' + x.p.toFixed(1) + '%</td><td' + rvRed(!x.acts) + '>' + x.acts + '</td><td' + rvRed(x.cov < 25) + '>' + x.cov.toFixed(0) + '%</td><td>' + x.upd + '/' + x.cases + '</td><td>' + rvSoCell(x.so) + '</td><td' + rvRed(x.so && x.so.open3) + '>' + rvSoOpen(x.so) + '</td><td>' + (x.last ? rvDmy(x.last).slice(0, 5) : '–') + '</td></tr>';
+    }).join('') + '<tr class="tot"><td></td><td class="l">Unit total</td><td>' + o.cases + '</td><td>' + short(o.pend) + '</td><td>' + short(o.tgt) + '</td><td>' + short(o.rec) + '</td><td>' + o.p.toFixed(1) + '%</td><td>' + o.acts.length + '</td><td>' + o.cov.toFixed(0) + '%</td><td>' + o.upd + '/' + o.cases + '</td><td>' + rvSoCell(o.so) + '</td><td>' + rvSoOpen(o.so) + '</td><td></td></tr></table>');
   var pts = [];
   sc.forEach(function (x) { if (x.od) pts.push(['r', '<b>' + esc(x.sto) + '</b>: ' + rvR(x.odamt) + ' adjustable in ledger in ' + x.od + ' case' + (x.od > 1 ? 's' : '') + ', not set off for ' + d.setoffDays + '+ days.']); });
   var z = sc.filter(function (x) { return !x.acts; }); if (z.length) pts.push(['r', '<b>No action this month</b>: ' + z.map(function (x) { return esc(x.sto) + ' (' + x.cases + ' cases, ' + rvR(x.pend) + ')'; }).join(', ') + '.']);
   var lo = sc.filter(function (x) { return x.acts && x.cov < 25; }); if (lo.length) pts.push(['a', '<b>Low coverage</b> (action in under 25% of cases): ' + lo.map(function (x) { return esc(x.sto) + ' ' + x.covn + ' of ' + x.cases; }).join(', ') + '.']);
   var st = sc.filter(function (x) { var k = rvDays(x.last, d.today); return k === null || k >= F; }); if (st.length) pts.push(['a', '<b>No case updated in the last ' + F + ' days</b>: ' + st.map(function (x) { return esc(x.sto) + (x.last ? ' (last ' + rvDmy(x.last).slice(0, 5) + ')' : ' (never)'); }).join(', ') + '.']);
-  var nl = sc.filter(function (x) { return !x.led; }); if (nl.length) pts.push(['a', '<b>Ledger not checked in the last ' + F + ' days</b> by: ' + nl.map(function (x) { return esc(x.sto); }).join(', ') + '.']);
+  var nl = sc.filter(function (x) { return x.so && x.so.open3; }); if (nl.length) pts.push(['a', '<b>Set-off possible but open more than 3 days</b> with: ' + nl.map(function (x) { return esc(x.sto) + ' (' + x.so.open3 + ' · ₹' + short(x.so.open3Amt) + ')'; }).join(', ') + '.']);
   if (o.unasRec.length) pts.push(['a', o.unasRec.length + ' Recoverable case' + (o.unasRec.length > 1 ? 's' : '') + ' (' + rvR(rvSum(o.unasRec, function (c) { return c.p; })) + ') have no STO assigned – not being worked.']);
   var T = rvTop(d, o.W, false, 10), tna = T.top.filter(function (c) { return !o.acted[c.id]; });
   if (tna.length) pts.push(['a', tna.length + ' of the top 10 cases (' + rvR(rvSum(tna, function (c) { return c.p; })) + ') have no action this month.']);
@@ -1409,10 +1676,11 @@ function unitSheet(d, unit) {
   H.push(rvH2('F', 'Recoveries recorded in ' + esc(d.monthLabel), o.recs.length + ' entries · ' + rvR(o.rec), 'pb') + '<table><tr><th>Date</th><th class="l">Taxpayer</th><th class="l">STO</th><th class="l">Mode</th><th>Amount</th></tr>' +
     (o.recs.slice().sort(function (a, b) { return a.d < b.d ? -1 : 1; }).map(function (r) { return '<tr><td>' + rvDmy(r.d) + '</td><td class="l">' + esc(r.n) + '</td><td class="l">' + esc(r.s) + '</td><td class="l">' + esc(r.m) + '</td><td>' + inr(r.a) + '</td></tr>'; }).join('') || '<tr><td colspan="5" class="mut">No recovery recorded</td></tr>') +
     '<tr class="tot"><td></td><td class="l">Total</td><td></td><td></td><td>' + inr(o.rec) + '</td></tr></table>');
-  H.push(rvH2('G', 'Ledger set-off position') + '<div class="k k5">' + rvK('Available in checked ledgers', rvR(o.avail)) + rvK('Adjustable now', rvR(o.adj), o.adjA.length + ' cases') + rvK('Adjusted this month (ledger)', rvR(o.adjm)) + rvK('PMT-09 needed', o.pmt.length, 'cases') + rvK('Never checked', '<span class="red">' + o.never.length + '</span>', 'of ' + o.cases + ' cases') + '</div>' +
-    '<table style="margin-top:7px"><tr><th class="l">Taxpayer</th><th class="l">STO</th><th>Cash</th><th>Credit</th><th>Adjustable</th><th>Adjustable since</th><th>Days</th><th class="l">Reason (if any)</th></tr>' +
-    (o.od.slice().sort(function (a, b) { return b.adj - a.adj; }).map(function (c) { return '<tr><td class="l nm">' + esc(c.n) + ' <span class="mut sm">' + esc(c.id) + '</span></td><td class="l">' + esc(c.s) + '</td><td>' + inr(c.cash) + '</td><td>' + inr(c.cr) + '</td><td><b>' + inr(c.adj) + '</b></td><td>' + rvDmy(c.as) + '</td><td class="red">' + rvDays(c.as, d.today) + '</td><td class="l">' + esc(c.na || '–') + '</td></tr>'; }).join('') || '<tr><td colspan="8" class="mut">No adjustable amount pending set-off</td></tr>') +
-    '</table><div class="mut sm" style="margin-top:3px">List: cases where an adjustable amount was found in the ledger ' + d.setoffDays + '+ days ago and is still not set off.</div>');
+  var so = o.so || { possible: 0, done: 0, why: 0, lost: 0, open: 0 }, ol = d.so ? d.so.open.filter(function (x) { return x.unit === unit; }) : [];
+  H.push(rvH2('G', 'Ledger set-off position', 'GSTIN-wise, from the BOWeb ledger' + (d.so && d.so.lastUpload ? ' · last upload ' + esc(d.so.lastUpload) : '')) + '<div class="k k5">' + rvK('Became possible', rvR(so.possible)) + rvK('Set off', rvR(so.done), so.possible ? Math.round(so.done * 100 / so.possible) + '%' : '') + rvK('Reason given', rvR(so.why)) + rvK('Lost', '<span class="red">' + rvR(so.lost) + '</span>') + rvK('Still open', rvR(so.open), ol.length + ' GSTINs') + '</div>' +
+    '<table style="margin-top:7px"><tr><th class="l">Taxpayer</th><th class="l">GSTIN</th><th class="l">STO</th><th>Can set off</th><th>Open since (days)</th></tr>' +
+    (ol.map(function (x) { return '<tr><td class="l nm">' + esc(x.name) + '</td><td class="l">' + esc(x.gstin) + '</td><td class="l">' + esc(x.sto) + '</td><td><b>' + inr(x.amount) + '</b></td><td' + rvRed(x.days > 3) + '>' + x.days + '</td></tr>'; }).join('') || '<tr><td colspan="5" class="mut">Nothing open for set-off</td></tr>') +
+    '</table>');
   var kinds = RV_ACT.map(function (k) { return k[0]; }).filter(function (k) { return o.acts.some(function (a) { return rvKind(a.a) === k; }); });
   if (!kinds.length) kinds = ['Spot visit'];
   var tot = {}, tn = 0, tna2 = [];
@@ -1437,17 +1705,18 @@ function unitSheet(d, unit) {
 /* ---- Division Review Sheet (Unit-wise) ---- */
 function divSheet(d) {
   var D = rvCalc(d, null), F = d.freshDays, H = [], U = {};
-  d.units.forEach(function (u) { U[u] = rvCalc(d, u); U[u].u = u; });
+  d.units.forEach(function (u) { U[u] = rvCalc(d, u); U[u].u = u; U[u].so = rvSo(d, u); });
+  D.so = rvSo(d);
   var order = d.units.slice().sort(function (a, b) { return U[b].p - U[a].p || U[b].rec - U[a].rec; });
   H.push(rvHead(d, 'Division Review Sheet · ' + esc(d.division), 'Pending 90+ days Recovery · Unit-wise review · ' + d.units.length + ' Units',
     'Month: <b>' + esc(d.monthLabel) + '</b><br>As on: <b>' + rvDmy(d.today) + '</b><br>Review: <b>DC (Range) · JC (Division)</b>'));
   H.push(rvH2('A', 'Division at a glance', 'Recoverable cases with STO assigned') + rvGlance(d, D));
   var nsto = 0, nnoact = 0;
-  H.push(rvH2('B', 'Unit scorecard', 'ranked by % of target') + '<table><tr><th>#</th><th class="l">Unit</th><th>STOs</th><th>Cases</th><th>Pending</th><th>Target</th><th>Recovered</th><th>% Target</th><th>Actions</th><th>Coverage</th><th>Updated ' + F + 'd</th><th>Ledger ' + F + 'd</th><th>Set-off due</th><th>STOs no action</th></tr>' +
+  H.push(rvH2('B', 'Unit scorecard', 'ranked by % of target') + '<table><tr><th>#</th><th class="l">Unit</th><th>STOs</th><th>Cases</th><th>Pending</th><th>Target</th><th>Recovered</th><th>% Target</th><th>Actions</th><th>Coverage</th><th>Updated ' + F + 'd</th><th>Set off / possible</th><th>Set-off open &gt;3d</th><th>STOs no action</th></tr>' +
     order.map(function (u, i) {
       var x = U[u]; nsto += x.stos.length; nnoact += x.stoNoAct.length;
-      return '<tr><td>' + (i + 1) + '</td><td class="l"><b>' + esc(u) + '</b></td><td>' + x.stos.length + '</td><td>' + x.cases + '</td><td>' + short(x.pend) + '</td><td>' + short(x.tgt) + '</td><td>' + short(x.rec) + '</td><td><b>' + x.p.toFixed(1) + '%</b><div class="bar"><i style="width:' + Math.min(100, x.p * 3).toFixed(0) + '%"></i></div></td><td' + rvRed(!x.acts.length) + '>' + x.acts.length + '</td><td' + rvRed(x.cov < 25) + '>' + x.cov.toFixed(0) + '%</td><td>' + x.upd + '/' + x.cases + '</td><td' + rvRed(rvP(x.led, x.cases) < 25) + '>' + x.led + '/' + x.cases + '</td><td' + rvRed(x.od.length) + '>' + (x.od.length ? x.od.length + ' · ' + short(x.odamt) : '–') + '</td><td' + rvRed(x.stoNoAct.length) + '>' + x.stoNoAct.length + ' of ' + x.stos.length + '</td></tr>';
-    }).join('') + '<tr class="tot"><td></td><td class="l">Division</td><td>' + nsto + '</td><td>' + D.cases + '</td><td>' + short(D.pend) + '</td><td>' + short(D.tgt) + '</td><td>' + short(D.rec) + '</td><td>' + D.p.toFixed(1) + '%</td><td>' + D.acts.length + '</td><td>' + D.cov.toFixed(0) + '%</td><td>' + D.upd + '/' + D.cases + '</td><td>' + D.led + '/' + D.cases + '</td><td>' + D.od.length + ' · ' + short(D.odamt) + '</td><td>' + nnoact + ' of ' + nsto + '</td></tr></table>' +
+      return '<tr><td>' + (i + 1) + '</td><td class="l"><b>' + esc(u) + '</b></td><td>' + x.stos.length + '</td><td>' + x.cases + '</td><td>' + short(x.pend) + '</td><td>' + short(x.tgt) + '</td><td>' + short(x.rec) + '</td><td><b>' + x.p.toFixed(1) + '%</b><div class="bar"><i style="width:' + Math.min(100, x.p * 3).toFixed(0) + '%"></i></div></td><td' + rvRed(!x.acts.length) + '>' + x.acts.length + '</td><td' + rvRed(x.cov < 25) + '>' + x.cov.toFixed(0) + '%</td><td>' + x.upd + '/' + x.cases + '</td><td>' + rvSoCell(x.so) + '</td><td' + rvRed(x.so && x.so.open3) + '>' + rvSoOpen(x.so) + '</td><td' + rvRed(x.stoNoAct.length) + '>' + x.stoNoAct.length + ' of ' + x.stos.length + '</td></tr>';
+    }).join('') + '<tr class="tot"><td></td><td class="l">Division</td><td>' + nsto + '</td><td>' + D.cases + '</td><td>' + short(D.pend) + '</td><td>' + short(D.tgt) + '</td><td>' + short(D.rec) + '</td><td>' + D.p.toFixed(1) + '%</td><td>' + D.acts.length + '</td><td>' + D.cov.toFixed(0) + '%</td><td>' + D.upd + '/' + D.cases + '</td><td>' + rvSoCell(D.so) + '</td><td>' + rvSoOpen(D.so) + '</td><td>' + nnoact + ' of ' + nsto + '</td></tr></table>' +
     '<div class="mut sm" style="margin-top:3px">Bar under % Target is scaled ×3 for visibility. Coverage = cases with at least one action this month.</div>');
   var pts = [];
   order.forEach(function (u) {
@@ -1456,7 +1725,7 @@ function divSheet(d) {
     if (x.stoNoAct.length) b.push('no action this month by ' + x.stoNoAct.join(', '));
     if (x.cases && x.cov < 25) b.push('action coverage only ' + x.cov.toFixed(0) + '% (' + x.covn + ' of ' + x.cases + ' cases)');
     if (x.stoStale.length) b.push('no update in ' + F + ' days by ' + x.stoStale.join(', '));
-    if (x.cases && rvP(x.led, x.cases) < 25) b.push('ledgers checked in only ' + x.led + ' of ' + x.cases + ' cases in ' + F + ' days');
+    if (x.so && x.so.open3) b.push('set-off open more than 3 days in ' + x.so.open3 + ' GSTIN' + (x.so.open3 > 1 ? 's' : '') + ' (₹' + short(x.so.open3Amt) + ')');
     if (x.unasRec.length) b.push(x.unasRec.length + ' Recoverable cases (' + rvR(rvSum(x.unasRec, function (c) { return c.p; })) + ') without STO');
     if (b.length) pts.push([x.od.length || x.stoNoAct.length ? 'r' : 'a', '<b>' + esc(u) + '</b> (' + x.p.toFixed(1) + '% of target): ' + esc(b.join('; ')).replace(/&amp;#8377;/g, '&#8377;') + '.']);
   });
@@ -1479,9 +1748,9 @@ function divSheet(d) {
       return '<tr><td class="l"><b>' + esc(u) + '</b></td>' + modes.map(function (m) { var x = rr.filter(function (r) { return r.m === m; }); return '<td>' + (x.length ? short(rvSum(x, function (r) { return r.a; })) : '<span class="mut">–</span>') + '</td>'; }).join('') +
         '<td>' + rr.length + '</td><td><b>' + short(U[u].rec) + '</b></td><td class="l">' + (big ? short(big.a) + ' · ' + esc(big.n.slice(0, 26)) : '<span class="mut">No recovery</span>') + '</td></tr>';
     }).join('') + '<tr class="tot"><td class="l">Division</td>' + modes.map(function (m) { return '<td>' + short(rvSum(D.recs.filter(function (r) { return r.m === m; }), function (r) { return r.a; })) + '</td>'; }).join('') + '<td>' + D.recs.length + '</td><td>' + short(D.rec) + '</td><td></td></tr></table>');
-  H.push(rvH2('F', 'Ledger set-off position · Unit-wise') + '<table><tr><th class="l">Unit</th><th>Checked ' + F + 'd</th><th>Never checked</th><th>Available</th><th>Adjustable now</th><th>Pending ' + d.setoffDays + '+ days</th><th>Adjusted (' + esc(d.monthLabel.slice(0, 3)) + ')</th><th>PMT-09</th></tr>' +
-    order.map(function (u) { var x = U[u]; return '<tr><td class="l"><b>' + esc(u) + '</b></td><td>' + x.led + '/' + x.cases + '</td><td' + rvRed(rvP(x.never.length, x.cases) > 50) + '>' + x.never.length + '</td><td>' + short(x.avail) + '</td><td>' + short(x.adj) + '<br><span class="mut">' + x.adjA.length + ' cases</span></td><td' + rvRed(x.od.length) + '>' + (x.od.length ? x.od.length + ' · ' + short(x.odamt) : '–') + '</td><td>' + (x.adjm ? short(x.adjm) : '–') + '</td><td>' + x.pmt.length + '</td></tr>'; }).join('') +
-    '<tr class="tot"><td class="l">Division</td><td>' + D.led + '/' + D.cases + '</td><td>' + D.never.length + '</td><td>' + short(D.avail) + '</td><td>' + short(D.adj) + '</td><td>' + D.od.length + ' · ' + short(D.odamt) + '</td><td>' + short(D.adjm) + '</td><td>' + D.pmt.length + '</td></tr></table>');
+  H.push(rvH2('F', 'Ledger set-off position · Unit-wise', 'GSTIN-wise, from the BOWeb ledger' + (d.so && d.so.lastUpload ? ' · last upload ' + esc(d.so.lastUpload) : '')) + '<table><tr><th class="l">Unit</th><th>Became possible</th><th>Set off</th><th>%</th><th>Reason given</th><th>Lost</th><th>Still open</th><th>Open &gt;3 days</th></tr>' +
+    order.map(function (u) { var x = U[u].so || {}; return '<tr><td class="l"><b>' + esc(u) + '</b></td><td>' + short(x.possible) + '</td><td>' + short(x.done) + '</td><td>' + (x.possible ? Math.round(x.done * 100 / x.possible) + '%' : '–') + '</td><td>' + short(x.why) + '</td><td' + rvRed(x.lost) + '>' + short(x.lost) + '</td><td>' + short(x.open) + '</td><td' + rvRed(x.open3) + '>' + rvSoOpen(x) + '</td></tr>'; }).join('') +
+    (function () { var x = D.so || {}; return '<tr class="tot"><td class="l">Division</td><td>' + short(x.possible) + '</td><td>' + short(x.done) + '</td><td>' + (x.possible ? Math.round(x.done * 100 / x.possible) + '%' : '–') + '</td><td>' + short(x.why) + '</td><td>' + short(x.lost) + '</td><td>' + short(x.open) + '</td><td>' + rvSoOpen(x) + '</td></tr></table>'; })());
   var kinds = RV_ACT.map(function (k) { return k[0]; }).filter(function (k) { return D.acts.some(function (a) { return rvKind(a.a) === k; }); }); if (!kinds.length) kinds = ['Spot visit'];
   var tot = {};
   H.push('<div class="av">' + rvH2('G', 'Actions taken in ' + esc(d.monthLabel) + ' · Unit-wise', 'each case + action + date counted once') + '<table><tr><th class="l">Unit</th>' + kinds.map(function (k) { return '<th>' + esc(k) + '</th>'; }).join('') + '<th>Total</th><th>Cases with no action</th></tr>' +
@@ -1609,6 +1878,99 @@ function dlLists() {
 /* ================= ADMIN: IMPORT ENTRIES OF THE OLD APP (Excel) ================= */
 var OI = {};
 function oiPick() { $('oiFile').value = ''; $('oiFile').click(); }
+/* ================= ADMIN: SHEETS FROM THE BO PORTAL (Demand break-up / Ledger balance) ================= */
+var BO = {};
+function boPick(k) { $('boFile_' + k).value = ''; $('boFile_' + k).click(); }
+function boDay(v) {                                   // Excel date number → 'dd/mm/yyyy hh:mm'
+  if (typeof v !== 'number' || v < 30000) return String(v == null ? '' : v);
+  var t = new Date(Math.round((v - 25569) * 864e5)), p = function (n) { return ('0' + n).slice(-2); };
+  return p(t.getUTCDate()) + '/' + p(t.getUTCMonth() + 1) + '/' + t.getUTCFullYear() + ' ' + p(t.getUTCHours()) + ':' + p(t.getUTCMinutes());
+}
+function boKey(v) { return String(v == null ? '' : v).replace(/\s+/g, '').toLowerCase(); }
+function boErr(k, e) { if (/Unknown request/.test(String(e))) { $('boPrev_' + k).innerHTML = verBan('older'); return; } $('boPrev_' + k).innerHTML = '<div class="ban" style="margin:10px 0 0;background:#FBE1E3;border-color:#F3C3C8;color:#A1182B"><b>' + ic('alert') + ' File not accepted</b>' + esc(String(e)) + '</div>'; }
+/** Demand Break-up tool sheet → [gstin, demandId, [I tax,int,pen,fee,oth], [C…], [S…], [X…], status, fetchedOn] */
+function boParseBrk(rows) {
+  var hi = rows.findIndex(function (r, i) { var k = r.map(boKey); return i < 30 && k.indexOf('gstin') >= 0 && k.indexOf('demandid') >= 0; });
+  if (hi < 0) return null;
+  var top = rows[hi].map(boKey), sub = (rows[hi + 1] || []).map(boKey), gi = top.indexOf('gstin'), di = top.indexOf('demandid');
+  var si = top.indexOf('status'), fi = top.findIndex(function (k) { return k.indexOf('fetched') === 0; }), heads = {};
+  top.forEach(function (k, i) {
+    var h = /^integrated/.test(k) ? 'I' : /^central/.test(k) ? 'C' : /^state/.test(k) ? 'S' : /^cess/.test(k) ? 'X' : '';
+    if (!h || heads[h]) return;
+    var col = {}; for (var j = i; j < i + 6; j++) if (col[sub[j]] == null) col[sub[j]] = j;
+    heads[h] = ['tax', 'interest', 'penalty', 'fee', 'others'].map(function (f) { return col[f]; });
+  });
+  if (!heads.I || !heads.C || !heads.S) throw 'The heads Integrated Tax / Central Tax / State/UT Tax with Tax, Interest, Penalty, Fee, Others were not found under the header row.';
+  var out = [];
+  rows.slice(hi + 2).forEach(function (r) {
+    var id = String(r[di] || '').trim(); if (!id) return;
+    var h = ['I', 'C', 'S', 'X'].map(function (k) { return heads[k] ? heads[k].map(function (c) { return c == null ? 0 : r[c]; }) : [0, 0, 0, 0, 0]; });
+    out.push([String(r[gi] || '').trim(), id].concat(h).concat([si >= 0 ? String(r[si] || '') : null, fi >= 0 ? boDay(r[fi]) : '']));
+  });
+  return out;
+}
+/** Ledger Balance sheet → [gstin, [cash I,C,S,X], [credit I,C,S,X], fetchedOn] */
+function boParseLed(rows) {
+  var hi = rows.findIndex(function (r, i) { var k = r.map(boKey); return i < 30 && k.indexOf('gstin') >= 0 && k.some(function (x) { return x.indexOf('cash') >= 0; }); });
+  if (hi < 0) return null;
+  var top = rows[hi].map(boKey), sub = (rows[hi + 1] || []).map(boKey), gi = top.indexOf('gstin');
+  var ci = top.findIndex(function (k) { return k.indexOf('cash') >= 0; }), ki = top.findIndex(function (k) { return k.indexOf('credit') >= 0; });
+  if (ki < 0) throw 'The "Electronic Credit Ledger" heading was not found.';
+  var pick = function (s0) {                     // headings like I / IGST / IGST(₹) · C / CGST · S / SGST/UTGST · CESS
+    var m = {};
+    for (var j = s0; j < s0 + 6; j++) {
+      var w = String(sub[j] || '').replace(/[^a-z]/g, ''), h = /^i(gst)?$/.test(w) ? 'I' : /^c(gst)?$/.test(w) ? 'C' : /^(s|sgst|utgst|sgstutgst)$/.test(w) ? 'S' : w === 'cess' ? 'X' : w === 'total' ? 'T' : '';
+      if (h === 'T') break; if (h && m[h] == null) m[h] = j;
+    }
+    return [m.I, m.C, m.S, m.X]; };
+  var cc = pick(ci), kc = pick(ki);
+  if (cc.slice(0, 3).some(function (x) { return x == null; }) || kc.slice(0, 3).some(function (x) { return x == null; })) throw 'Under Cash / Credit ledger the columns I, C, S, CESS were not found.';
+  var last = Math.max.apply(null, kc.filter(function (x) { return x != null; })) + 1, out = [];
+  rows.slice(hi + 2).forEach(function (r) {
+    var g = String(r[gi] || '').trim().toUpperCase(); if (!/^[0-9A-Z]{15}$/.test(g)) return;
+    var on = ''; for (var j = last; j < r.length; j++) if (/\d{1,2}\/\d{1,2}\/\d{4}/.test(String(r[j]))) { on = String(r[j]); break; }
+    var cash = cc.map(function (c) { return c == null ? 0 : r[c]; }), cr = kc.map(function (c) { return c == null ? 0 : r[c]; });
+    if (!cash.concat(cr).some(function (x) { return x !== '' && isFinite(Number(String(x).replace(/,/g, ''))); })) return;   // row not fetched (blank / error)
+    out.push([g, cash, cr, on]);
+  });
+  return out;
+}
+function boFileChosen(k, inp) {
+  var f = inp.files && inp.files[0]; if (!f) return;
+  $('boName_' + k).textContent = f.name; $('boPrev_' + k).innerHTML = ''; busy(true);
+  loadXlsx().then(function (X) {
+    return f.arrayBuffer().then(function (buf) {
+      var wb = X.read(buf, { type: 'array', cellFormula: false, cellStyles: false }), data = null;
+      var names = wb.SheetNames.slice().sort(function (a, b) { return (b === 'Desk') - (a === 'Desk'); });
+      names.some(function (n) {
+        var rows = X.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: '' });
+        data = k === 'brk' ? boParseBrk(rows) : boParseLed(rows); return !!data;
+      });
+      if (!data) throw k === 'brk' ? 'No sheet with the columns GSTIN and Demand ID (and the heads Integrated / Central / State/UT Tax / Cess) found.' : 'No sheet with GSTIN and "Electronic Cash Ledger" / "Electronic Credit Ledger" found.';
+      if (!data.length) throw 'The sheet has no rows below the header.';
+      BO[k] = data;
+      return api('boUpload', S.pin, k, data, false);
+    });
+  }).then(function (p) { busy(false); boRender(k, p); }).catch(function (e) { busy(false); boErr(k, e); });
+}
+function boRender(k, p) {
+  if (p.apiVer !== API_NEED) { $('boPrev_' + k).innerHTML = verBan(p.apiVer); return; }
+  var brk = k === 'brk', html = '<div class="upbox"><div class="uph">' + ic('sheet') + '<div><b>' + (brk ? 'Demand break-up (Closing Balance)' : 'Ledger balance (Cash / Credit)') + '</b><span>' + p.inFile + ' rows in the file' + (p.last ? ' · last upload ' + esc(p.last.at) : '') + '</span></div></div>';
+  html += '<div class="upc"><span><b>' + p.cases + '</b>case' + (p.cases === 1 ? '' : 's') + ' will be updated</span><span><b>' + p.notInAppCount + '</b>' + (brk ? 'Demand ID' : 'GSTIN') + ' not in app</span>' +
+    (brk ? '<span><b>' + p.skippedCount + '</b>not fetched (skipped)</span><span><b>' + p.differ + '</b>BO balance ≠ app</span>' : '<span><b>' + p.matched + '</b>GSTINs matched</span><span><b>' + p.units.length + '</b>Units</span>') + '</div>';
+  if (p.units.length) html += '<table class="upt"><tr><th>Unit</th><th>Cases</th></tr>' + p.units.map(function (u) { return '<tr><td>' + esc(u.unit) + '</td><td>' + u.n + '</td></tr>'; }).join('') + '</table>';
+  if (brk && p.nil) html += '<div class="ban" style="margin:10px 0 0"><b>' + p.nil + (p.nil > 1 ? ' demands show' : ' demand shows') + ' NIL closing balance on BOWeb</b>They may already be paid. The STO sees this note in the case.</div>';
+  if (p.notInAppCount) html += '<div class="ban info" style="margin:10px 0 0"><b>Not in the app (' + p.notInAppCount + ') – left out</b><span style="word-break:break-all">' + p.notInApp.map(esc).join(', ') + (p.notInAppCount > p.notInApp.length ? ' …' : '') + '</span></div>';
+  if (brk && p.skippedCount) html += '<div class="ban info" style="margin:10px 0 0"><b>Not fetched by the tool (' + p.skippedCount + ') – left out</b>' + p.skipped.map(esc).join('<br>') + (p.skippedCount > p.skipped.length ? '<br>…' : '') + '</div>';
+  if (p.saved != null) html += '<div class="ban ok" style="margin:10px 0 0"><b>' + ic('check') + ' Saved: ' + p.saved + ' cases updated</b>' + (brk ? 'STOs and staff now see the break-up in each case.' : 'Cash and Credit balances are now shown head-wise in each case.') + '</div>';
+  else if (p.cases) html += '<button class="btn" onclick="boApply(\'' + k + '\')">' + ic('check') + ' Update ' + p.cases + ' cases</button>';
+  $('boPrev_' + k).innerHTML = html + '</div>';
+}
+function boApply(k) {
+  if (!BO[k]) return; busy(true);
+  api('boUpload', S.pin, k, BO[k], true).then(function (p) { busy(false); BO[k] = null; boRender(k, p); toast('Saved ✓'); })
+    .catch(function (e) { busy(false); boErr(k, e); });
+}
 function oiFileChosen(inp) {
   var f = inp.files && inp.files[0]; if (!f) return;
   $('oiName').textContent = f.name; $('oiPrev').innerHTML = ''; busy(true);
@@ -1638,8 +2000,8 @@ function oiFullChanged() {
   if (!OI.table) return; busy(true);
   api('previewOldImport', S.pin, OI.table, $('oiFull').checked).then(function (p) { busy(false); OI.prev = p; renderOiPrev(); }).catch(function (e) { busy(false); toast(String(e)); });
 }
-function verBan() {
-  return '<div class="ban stale" style="margin:10px 0 0"><b>' + ic('alert') + ' The Google Apps Script is still the OLD version</b>The app needs script ' + API_NEED + ' but the script is ' + esc(OI.prev.apiVer || 'older') + '. Nothing was changed. ' +
+function verBan(v) {
+  return '<div class="ban stale" style="margin:10px 0 0"><b>' + ic('alert') + ' The Google Apps Script is still the OLD version</b>The app needs script ' + API_NEED + ' but the script is ' + esc(v || (OI.prev && OI.prev.apiVer) || 'older') + '. Nothing was changed. ' +
     'In the Google Sheet: Extensions → Apps Script → paste the new Code.gs → Save → <b style="display:inline">Deploy → Manage deployments → ✏️ Edit → Version: New version → Deploy</b>. Then choose the file again.</div>';
 }
 function renderOiPrev() {
@@ -2249,10 +2611,10 @@ function renderWork() {
   groups.filter(function (g) { return WK.sto === 'all' || g.sto === WK.sto; }).forEach(function (g) {
     var A = 0, P = 0; g.staff.forEach(function (s) { A += s.allocated; P += s.pending; });
     h += '<div class="zwg"><div class="zwh"><b>' + esc(g.sto) + (g.stoName ? ' · ' + esc(g.stoName) : '') + '</b><span>' + g.withSto + ' case' + (g.withSto === 1 ? '' : 's') + ' with STO (not allocated)</span></div>' +
-      '<div class="zwt"><table><tr><th>Staff</th><th>Alloc.</th><th>Pend.</th><th>%</th><th>Ledger</th><th>Action</th><th>Cat.</th></tr>' +
+      '<div class="zwt"><table><tr><th>Staff</th><th>Alloc.</th><th>Pend.</th><th>%</th><th>Set-off</th><th>Action</th><th>Cat.</th></tr>' +
       g.staff.map(function (s) {
         var k = g.sto + '|' + s.id, op = WK.open[k];
-        return '<tr class="zr' + (op ? ' zopn' : '') + '" onclick="WK.open[\'' + esc(k) + '\']=!WK.open[\'' + esc(k) + '\'];renderWork()"><td>' + esc(s.name) + ' ' + tagH(s.desig) + ' <span class="zarr">' + (op ? '▴' : '▾') + '</span></td><td>' + s.allocated + '</td><td>' + s.pending + '</td><td><span class="zp ' + wkCls(s.pct) + '">' + (s.allocated ? s.pct + '%' : '–') + '</span></td><td>' + (s.led || 0) + '</td><td>' + (s.actCounts ? s.act : '–') + '</td><td>' + s.cat + '</td></tr>';
+        return '<tr class="zr' + (op ? ' zopn' : '') + '" onclick="WK.open[\'' + esc(k) + '\']=!WK.open[\'' + esc(k) + '\'];renderWork()"><td>' + esc(s.name) + ' ' + tagH(s.desig) + ' <span class="zarr">' + (op ? '▴' : '▾') + '</span></td><td>' + s.allocated + '</td><td>' + s.pending + '</td><td><span class="zp ' + wkCls(s.pct) + '">' + (s.allocated ? s.pct + '%' : '–') + '</span></td><td>' + (s.so || 0) + '</td><td>' + (s.actCounts ? s.act : '–') + '</td><td>' + s.cat + '</td></tr>';
       }).join('') +
       '<tr class="tot"><td>' + esc(g.sto) + ' staff</td><td>' + A + '</td><td>' + P + '</td><td><span class="zp ' + wkCls(A ? P * 100 / A : 0) + '">' + (A ? Math.round(P * 100 / A) + '%' : '–') + '</span></td><td colspan="3"></td></tr></table></div>' +
       g.staff.filter(function (s) { return WK.open[g.sto + '|' + s.id]; }).map(function (s) {
@@ -2260,11 +2622,11 @@ function renderWork() {
           (s.list.length ? s.list.map(function (c) {
             var can = WK.mode === 'sto' && caseById(c.id);
             return '<div class="zpc"' + (can ? ' onclick="openCase(\'' + esc(c.id) + '\')"' : '') + '><div><b>' + esc(c.n) + '</b><small>' + esc(c.id) + ' · Bal &#8377;' + short(c.b) + '</small></div><div class="zw">' +
-              (c.w.indexOf('L') >= 0 ? '<span>Ledger</span>' : '') + (c.w.indexOf('A') >= 0 ? '<span>Action</span>' : '') + (c.w.indexOf('C') >= 0 ? '<span>Category</span>' : '') + '</div></div>'; }).join('') : '<div class="hint">Nothing pending ✓</div>') + '</div>';
+              (c.w.indexOf('S') >= 0 ? '<span>Set-off</span>' : '') + (c.w.indexOf('A') >= 0 ? '<span>Action</span>' : '') + (c.w.indexOf('C') >= 0 ? '<span>Category</span>' : '') + '</div></div>'; }).join('') : '<div class="hint">Nothing pending ✓</div>') + '</div>';
       }).join('') + '</div>';
   });
   if (WK.mode === 'unit' && none.length && groups.length) h += '<div class="hint" style="margin:10px 16px 0">No staff added by: ' + none.map(function (g) { return esc(g.sto); }).join(', ') + '</div>';
-  h += '<div class="zlegend"><b>Pending</b> = an allocated case with any of: ledger not checked in ' + d.freshDays + ' days · no action this month (STI only – clerks show –) · category not confirmed' + (d.locked ? ' (categories are final this month)' : '') + '.<br>Tap a name to see the pending cases. No ranking – staff are listed STO-wise.' +
+  h += '<div class="zlegend"><b>Pending</b> = an allocated case with any of: set-off possible but open more than 3 days (no reason given) · no action this month (STI only – clerks show –) · category not confirmed' + (d.locked ? ' (categories are final this month)' : '') + '.<br>Tap a name to see the pending cases. No ranking – staff are listed STO-wise.' +
     '<br><span class="zp zok">≤ 25%</span> <span class="zp zmd">≤ 50%</span> <span class="zp zlo">above 50%</span></div>';
   $('sWork').innerHTML = h;
 }
@@ -2279,7 +2641,7 @@ var CMP_DAYS = 6;                                        // "no update in the la
 function isOff() { return ['unit', 'jc', 'dc', 'admin'].indexOf(S.role) >= 0 && !!S.pin; }
 function offLabel() { return { unit: 'Unit Head', jc: 'JC', dc: 'DC', admin: 'Admin' }[S.role] || ''; }
 function cmpRowHtml() {
-  return isOff() ? '<div class="cmpRow"><span class="cmpWho">' + ic('check') + ' ' + esc(offLabel()) + ' login</span><button class="cmpBtn" onclick="openCmp()">Comparison &#8250;</button></div>' : '';
+  return isOff() ? '<div class="cmpRow"><span class="cmpWho">' + ic('check') + ' ' + esc(offLabel()) + ' login</span><span style="display:flex;gap:6px"><button class="cmpBtn" onclick="openSoRep()">Set-off report &#8250;</button><button class="cmpBtn" onclick="openCmp()">Comparison &#8250;</button></span></div>' : '';
 }
 function openCmp() {
   if (!isOff()) return;
@@ -2294,7 +2656,10 @@ function openCmp() {
 function cmpSet(sc) { CMP.scope = sc; CMP.all = false; renderCmp(); }
 
 /* ---------- figures (same as the Dashboard: Recoverable cases, Active + Cancelled) ---------- */
-function cmpData() {
+var CMP_K = { rec: 'Recovery', so: 'Set-off', act: 'Actions' };
+function cmpPick() { var p = null; try { p = JSON.parse(recall('cmpPick') || 'null'); } catch (e) {} return p && (p.rec || p.so || p.act) ? p : { rec: true, so: true, act: true }; }
+function cmpData(pk) {
+  pk = pk || { rec: true, so: true, act: true };
   var rep = CMP.rep, act = CMP.act, div = CMP.scope === 'div', tp = rep.targetPct;
   var items = div
     ? unitsOf(rep.rows).map(function (u) { var g = totals(rep.rows, u, 'all'); g.lab = shortU(u); g.full = u; return g; })
@@ -2305,27 +2670,45 @@ function cmpData() {
   var names = rep.names || {}, today = act.today;
   var days = function (iso) { return iso ? Math.round((new Date(today + 'T12:00:00') - new Date(iso + 'T12:00:00')) / 864e5) : null; };
   var A = act.rows.filter(function (a) { return has[a.unit + '|' + a.sto] && (div || a.unit === CMP.scope); }).map(function (a) {
-    return { unit: a.unit, sto: a.sto, name: a.name || names[a.unit + '|' + a.sto] || '', d: days(a.last), wk: a.wk, wkRec: a.wkRec, mon: a.mon };
+    var k = a.k || { rec: {}, act: {}, so: {} }, ks = ['rec', 'so', 'act'].filter(function (x) { return pk[x]; });
+    var all = ks.length === 3, last = all ? a.last : ks.reduce(function (m, x) { return k[x].last && k[x].last > m ? k[x].last : m; }, '');
+    var wkN = all ? a.wk : ks.reduce(function (s0, x) { return s0 + (k[x].wkN || 0); }, 0), mon = all ? a.mon : ks.reduce(function (s0, x) { return s0 + (k[x].mon || 0); }, 0);
+    return { unit: a.unit, sto: a.sto, name: a.name || names[a.unit + '|' + a.sto] || '', d: days(last), wk: wkN, wkRec: a.wkRec, mon: mon, k: k, so: a.so };
   });
-  var att = A.filter(function (a) { return a.d == null || a.d >= CMP_DAYS; }).sort(function (a, b) { return (b.d == null ? 9999 : b.d) - (a.d == null ? 9999 : a.d); });
-  var top = A.filter(function (a) { return a.wk > 0; }).sort(function (a, b) { return b.wk - a.wk || b.wkRec - a.wkRec; }).slice(0, div ? 4 : 3);
+  var soLate = function (a) { return pk.so && a.so && a.so.open3 > 0; };
+  var att = A.filter(function (a) { return a.d == null || a.d >= CMP_DAYS || soLate(a); }).map(function (a) {
+      a.val = soLate(a) ? '₹' + kShort(a.so.open3) + ' open · ' + a.so.days + 'd' : a.d == null ? 'no entry' : a.d + ' d'; return a; })
+    .sort(function (a, b) { return (soLate(b) ? 1e5 + b.so.open3 / 1e9 : b.d == null ? 9999 : b.d) - (soLate(a) ? 1e5 + a.so.open3 / 1e9 : a.d == null ? 9999 : a.d); });
+  var score = function (a) { return (pk.rec ? a.k.rec.wkN || 0 : 0) + (pk.act ? a.k.act.wkN || 0 : 0) + (pk.so ? a.k.so.wkN || 0 : 0); };
+  var top = A.filter(function (a) { return score(a) > 0; }).sort(function (a, b) { return score(b) - score(a) || (b.k.rec.wk || 0) - (a.k.rec.wk || 0); }).slice(0, div ? 4 : 3)
+    .map(function (a) { var v = []; if (pk.rec && a.k.rec.wk) v.push('₹' + kShort(a.k.rec.wk) + ' rec'); if (pk.so && a.k.so.wk) v.push('₹' + kShort(a.k.so.wk) + ' set off'); if (pk.act && a.k.act.wkN) v.push(a.k.act.wkN + ' action' + (a.k.act.wkN > 1 ? 's' : ''));
+      if (!v.length) v.push(score(a) + ' entr' + (score(a) === 1 ? 'y' : 'ies')); a.tval = v.join(' · '); return a; });
   var idle;
   if (div) { var mu = {}; A.forEach(function (a) { mu[a.unit] = (mu[a.unit] || 0) + a.mon; }); idle = Object.keys(mu).filter(function (u) { return !mu[u]; }); }
   else idle = A.filter(function (a) { return !a.mon; }).map(function (a) { return a.sto + (a.name ? ' (' + a.name + ')' : ''); });
+  // ledger set-off: % set off of what was possible this month
+  var soG = {};
+  act.rows.forEach(function (a) { if (!a.so || !(div || a.unit === CMP.scope)) return; var key = div ? a.unit : a.sto, x = soG[key] = soG[key] || { possible: 0, done: 0, lost: 0 };
+    x.possible += a.so.possible; x.done += a.so.done; x.lost += a.so.lost; });
+  var so = items.map(function (g) { var x = soG[div ? g.full : g.sto] || { possible: 0, done: 0, lost: 0 }, p = x.possible ? x.done / x.possible : 0;
+      return { k: g.lab, v: p, top: x.possible ? Math.round(p * 100) + '%' : '–', sub: x.possible ? kShort(x.done) + ' of ' + kShort(x.possible) : 'none possible', red: x.lost ? 'lost ' + kShort(x.lost) : '', has: x.possible > 0 }; })
+    .sort(function (a, b) { return (b.has - a.has) || b.v - a.v; });
   return {
     div: div, title: div ? (rep.division || 'Division') : CMP.scope,
     rec: items.slice().sort(function (a, b) { return b.recovered - a.recovered || b.pct - a.pct; }).map(function (g) { return { k: g.lab, v: g.recovered, top: '₹' + kShort(g.recovered), sub: g.pct.toFixed(1) + '%' }; }),
     led: items.slice().sort(function (a, b) { return (b.chk / b.cases) - (a.chk / a.cases); }).map(function (g) { return { k: g.lab, v: g.chk / g.cases, top: Math.round(g.chk * 100 / g.cases) + '%', sub: g.chk + ' / ' + g.cases }; }),
     act: items.slice().sort(function (a, b) { return b.actions - a.actions; }).map(function (g) { return { k: g.lab, v: g.actions, top: String(g.actions), sub: (g.actions / g.cases).toFixed(1) + ' / case' }; }),
-    att: att, top: top, idle: idle
+    so: so, att: att, top: top, idle: idle, pk: pk,
+    name: ['rec', 'so', 'act'].filter(function (x) { return pk[x]; }).length === 3 ? 'Weekly position' : ['rec', 'so', 'act'].filter(function (x) { return pk[x]; }).map(function (x) { return CMP_K[x]; }).join(' & ')
   };
 }
 function kShort(n) { n = Number(n) || 0; if (n >= 1e7) return (n / 1e7).toFixed(2) + ' Cr'; if (n >= 1e5) return (n / 1e5).toFixed(2) + ' L'; if (n >= 1e3) return (n / 1e3).toFixed(1) + 'k'; return String(Math.round(n)); }
 function attDays(a) { return a.d == null ? 'no entry' : a.d + ' d'; }
-function topVal(a) { return a.wk + ' entr' + (a.wk === 1 ? 'y' : 'ies') + (a.wkRec ? ' · ₹' + kShort(a.wkRec) : ''); }
+function topVal(a) { return a.tval || (a.wk + ' entr' + (a.wk === 1 ? 'y' : 'ies') + (a.wkRec ? ' · ₹' + kShort(a.wkRec) : '')); }
 function idleLine(c) {
   if (!c.idle.length) return '';
-  return (c.div ? c.idle.join(' and ') : c.idle.join(', ')) + ': no recovery, ledger check or action entered this month. Please start today.';
+  var w = ['rec', 'so', 'act'].filter(function (x) { return c.pk[x]; }).map(function (x) { return { rec: 'recovery', so: 'set-off', act: 'action' }[x]; });
+  return (c.div ? c.idle.join(' and ') : c.idle.join(', ')) + ': no ' + (w.length > 1 ? w.slice(0, -1).join(', ') + ' or ' + w[w.length - 1] : w[0]) + ' entered this month. Please start today.';
 }
 
 /* ---------- screen ---------- */
@@ -2333,21 +2716,21 @@ function cmpBarsHtml(t, sub, items) {
   var mx = Math.max.apply(null, items.map(function (x) { return x.v; }).concat([1e-9]));
   return '<div class="cbc"><h5>' + t + ' <span>· ' + sub + '</span></h5><div class="cbars">' + items.map(function (x, i) {
     return '<div class="cb' + (i === 0 && x.v > 0 ? ' g' : '') + '"><em>' + esc(x.top) + '</em><i style="height:' + Math.max(x.v / mx * 78, 2) + '%"></i></div>'; }).join('') +
-    '</div><div class="cbl">' + items.map(function (x) { return '<div>' + esc(x.k) + '<small>' + esc(x.sub) + '</small></div>'; }).join('') + '</div></div>';
+    '</div><div class="cbl">' + items.map(function (x) { return '<div>' + esc(x.k) + '<small>' + esc(x.sub) + '</small>' + (x.red ? '<small style="color:#C33441">' + esc(x.red) + '</small>' : '') + '</div>'; }).join('') + '</div></div>';
 }
 function renderCmp() {
   var c = cmpData(), rep = CMP.rep, h = '';
   if (S.role !== 'unit') h += '<div class="cseg">' + ['div'].concat(unitsOf(rep.rows)).map(function (u) {
     return '<button class="' + (CMP.scope === u ? 'on' : '') + '" onclick="cmpSet(\'' + esc(u) + '\')">' + (u === 'div' ? 'Division' : esc(shortU(u))) + '</button>'; }).join('') + '</div>';
-  h += '<div class="crow"><span>' + esc(c.title) + ' · as on ' + esc(CMP.act.asOn) + '</span><button class="cmpBtn" onclick="cmpImage()">Image for WhatsApp</button></div>';
+  h += '<div class="crow"><span>' + esc(c.title) + ' · as on ' + esc(CMP.act.asOn) + '</span><span style="display:flex;gap:6px;flex-wrap:wrap"><button class="cmpBtn" onclick="openSoRep()">Set-off report</button><button class="cmpBtn" onclick="cmpPicker()">Image for WhatsApp</button></span></div>';
   if (!c.rec.length) h += '<div class="empty">No Recoverable cases.</div>';
   else h += '<div class="csec">' + (c.div ? 'Unit-wise' : 'STO-wise') + ' comparison <span>gold = highest</span></div>' +
     cmpBarsHtml('Recovery made', '% of target below', c.rec) +
-    cmpBarsHtml('Ledgers checked', 'Recoverable cases, last ' + rep.freshDays + ' days', c.led) +
+    cmpBarsHtml('Ledger set-off', '% set off of possible' + (CMP.act.soUpload ? ' · BOWeb ' + CMP.act.soUpload.slice(0, 5) : ''), c.so) +
     cmpBarsHtml('Actions taken', 'per case below', c.act);
   var shown = CMP.all ? c.att : c.att.slice(0, 6);
-  h += '<div class="catt"><div class="h">' + ic('alert') + ' No update in the last ' + CMP_DAYS + ' days (' + c.att.length + ')</div>' +
-    (c.att.length ? shown.map(function (a) { return '<div class="x"><b>' + (c.div ? esc(shortU(a.unit)) + ' · ' : '') + esc(a.sto) + (a.name ? ' · ' + esc(a.name) : '') + '</b><span>' + esc(attDays(a)) + '</span></div>'; }).join('') +
+  h += '<div class="catt"><div class="h">' + ic('alert') + ' Needs attention (' + c.att.length + ')<small style="display:block;font-weight:400;font-size:11px">No update in ' + CMP_DAYS + ' days, or set-off open more than 3 days</small></div>' +
+    (c.att.length ? shown.map(function (a) { return '<div class="x"><b>' + (c.div ? esc(shortU(a.unit)) + ' · ' : '') + esc(a.sto) + (a.name ? ' · ' + esc(a.name) : '') + '</b><span>' + esc(a.val) + '</span></div>'; }).join('') +
       (c.att.length > shown.length ? '<div class="x more" onclick="CMP.all=true;renderCmp()">+ ' + (c.att.length - shown.length) + ' more · tap to see all</div>' : '') :
       '<div class="x ok">All STOs made an entry in the last ' + CMP_DAYS + ' days ✓</div>') + '</div>';
   if (c.top.length) h += '<div class="cgood"><div class="h">★ Most active this week</div>' + c.top.map(function (a) {
@@ -2357,9 +2740,139 @@ function renderCmp() {
   $('sCmp').innerHTML = h;
 }
 
+
+/* ================= SET-OFF REPORT (Monitoring Officers / Admin) ================= */
+var SR = { d: null, unit: 'all' };
+function openSoRep() {
+  if (!isOff()) return;
+  busy(true);
+  api('getSetoffReport', S.role, S.role === 'unit' ? (S.ownUnit || '') : '', S.pin).then(function (d) {
+    busy(false); SR.d = d; if (S.role === 'unit') SR.unit = 'all';
+    show('sSoRep', { mode: 'bar', t: 'Set-off report', s: (d.scopeUnit || (S.meta && S.meta.division) || 'Division') + ' · ' + d.monthLabel + ' · real time' });
+    renderSoRep();
+  }).catch(function (e) { busy(false); toast(String(e)); });
+}
+function srDays() { var d = SR.d.days, i = d.findIndex(function (x) { return x.open || x.nw || x.done || x.why || x.lost || x.close; }); return i < 0 ? d.slice(-1) : d.slice(i); }
+function srF(list) { return SR.unit === 'all' ? list : list.filter(function (x) { return x.unit === SR.unit; }); }
+function srTot() {
+  var d = SR.d; if (SR.unit === 'all') { var t = d.sum; return { possible: t.opening + t.nw, done: t.done, why: t.why, lost: t.lost, open: t.closing }; }
+  var u = d.units.find(function (x) { return x.unit === SR.unit; }) || {}; return { possible: u.possible || 0, done: u.done || 0, why: u.why || 0, lost: u.lost || 0, open: u.open || 0 };
+}
+function srChart(days) {
+  var W = 640, H = 180, L = 44, B = 24, T = 10, n = Math.max(days.length, 1), cw = (W - L - 8) / n;
+  var mx = Math.max.apply(null, days.map(function (x) { return Math.max(x.close, x.done, x.lost); }).concat([1]));
+  var y = function (v) { return T + (H - T - B) * (1 - v / mx); }, h = '';
+  for (var k = 0; k <= 3; k++) { var v = mx * k / 3, yy = y(v).toFixed(1); h += '<line x1="' + L + '" x2="' + (W - 4) + '" y1="' + yy + '" y2="' + yy + '" stroke="#ECE6D6"/><text x="' + (L - 4) + '" y="' + (Number(yy) + 3) + '" text-anchor="end" font-size="9" fill="#5E6580">' + (k ? short(v) : '0') + '</text>'; }
+  days.forEach(function (x, i) {
+    var x0 = L + 4 + i * cw, bw = Math.max(cw * 0.42, 2), sw = Math.max(cw * 0.2, 1.5);
+    h += '<rect x="' + x0.toFixed(1) + '" y="' + y(x.close).toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + (H - B - y(x.close)).toFixed(1) + '" rx="2" fill="#9FB0DD"/>';
+    if (x.done) h += '<rect x="' + (x0 + bw + 1).toFixed(1) + '" y="' + y(x.done).toFixed(1) + '" width="' + sw.toFixed(1) + '" height="' + (H - B - y(x.done)).toFixed(1) + '" rx="1.5" fill="#1E8A4C"/>';
+    if (x.lost) h += '<rect x="' + (x0 + bw + sw + 2).toFixed(1) + '" y="' + y(x.lost).toFixed(1) + '" width="' + sw.toFixed(1) + '" height="' + (H - B - y(x.lost)).toFixed(1) + '" rx="1.5" fill="#C33441"/>';
+    if (n <= 16 || i % 2 === 0) h += '<text x="' + (x0 + cw * 0.35).toFixed(1) + '" y="' + (H - 8) + '" text-anchor="middle" font-size="9" fill="#5E6580">' + x.date.slice(8, 10) + '</text>';
+  });
+  return '<div class="srchart"><svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Day by day: available for set-off, set off and lost">' + h + '</svg>' +
+    '<div class="lg"><span><i style="background:#9FB0DD"></i>Open for set-off (closing)</span><span><i style="background:#1E8A4C"></i>Set off that day</span><span><i style="background:#C33441"></i>Lost that day</span></div></div>';
+}
+function renderSoRep() {
+  var d = SR.d, t = srTot(), h = '', unitsL = d.units.map(function (u) { return u.unit; });
+  if (!d.scopeUnit && unitsL.length > 1) h += '<div class="cseg">' + ['all'].concat(unitsL).map(function (u) { return '<button class="' + (SR.unit === u ? 'on' : '') + '" onclick="SR.unit=\'' + esc(u) + '\';renderSoRep()">' + (u === 'all' ? 'Division' : esc(shortU(u))) + '</button>'; }).join('') + '</div>';
+  h += '<div class="crow"><span>As on ' + esc(d.asOn) + (d.lastUpload ? ' · last BOWeb upload ' + esc(d.lastUpload) : ' · no BOWeb upload yet') + '</span><span style="display:flex;gap:6px;flex-wrap:wrap"><button class="cmpBtn" onclick="soRepPdf()">PDF</button><button class="cmpBtn" onclick="soRepXlsx()">Excel</button><button class="cmpBtn" onclick="soRepImage()">Image for WhatsApp</button></span></div>';
+  var pc = t.possible ? Math.round(t.done * 100 / t.possible) : 0, op = srF(d.open), o3 = op.filter(function (x) { return x.days > 3; }), lost = srF(d.lost);
+  h += '<div class="srt"><div><span>Became possible</span><b>&#8377;' + short(t.possible) + '</b><small>' + esc(d.monthLabel) + '</small></div>' +
+    '<div class="g"><span>Set off</span><b>&#8377;' + short(t.done) + '</b><small>' + pc + '%' + (SR.unit === 'all' && d.entries ? ' · ' + d.confirmed + ' of ' + d.entries + ' entries confirmed by BOWeb' : '') + '</small></div>' +
+    '<div class="a"><span>Reason given</span><b>&#8377;' + short(t.why) + '</b><small>' + srF(d.why).length + ' GSTINs</small></div>' +
+    '<div class="r"><span>Lost</span><b>&#8377;' + short(t.lost) + '</b><small>' + lost.length + ' GSTINs</small></div>' +
+    '<div class="r"><span>Still open</span><b>&#8377;' + short(t.open) + '</b><small>' + op.length + ' GSTINs · ' + o3.length + ' over 3 days</small></div></div>';
+  if (SR.unit === 'all') {
+    h += '<div class="csec">Day by day <span>Opening + New − Set off − Reason − Lost = Closing</span></div>' + srChart(d.days) +
+      '<div class="srw"><table class="srtb"><tr><th>Date</th><th>Opening</th><th>+ New</th><th>− Set off</th><th>− Reason</th><th>− Lost</th><th>Closing</th></tr>' +
+      srDays().slice().reverse().map(function (x) { return '<tr><td>' + dmy(x.date).slice(0, 5) + '</td><td>' + short(x.open) + '</td><td>' + (x.nw ? short(x.nw) : '–') + '</td><td class="g">' + (x.done ? short(x.done) : '–') + '</td><td>' + (x.why ? short(x.why) : '–') + '</td><td class="r">' + (x.lost ? short(x.lost) : '–') + '</td><td><b>' + short(x.close) + '</b></td></tr>'; }).join('') +
+      '<tr class="t"><td>' + esc(d.monthLabel) + '</td><td>' + short(d.sum.opening) + '</td><td>' + short(d.sum.nw) + '</td><td>' + short(d.sum.done) + '</td><td>' + short(d.sum.why) + '</td><td>' + short(d.sum.lost) + '</td><td>' + short(d.sum.closing) + '</td></tr></table></div>';
+  }
+  var tbl = function (rows, first) {
+    return '<div class="srw"><table class="srtb"><tr><th class="l">' + first + '</th><th>Possible</th><th>Set off</th><th>%</th><th>Reason</th><th>Lost</th><th>Open</th></tr>' + rows.map(function (x) {
+      return '<tr><td class="l">' + (x.sto ? esc(x.sto + (x.name ? ' · ' + x.name : '')) + (SR.unit === 'all' && !d.scopeUnit ? '<small>' + esc(shortU(x.unit)) + '</small>' : '') : esc(x.unit)) + '</td><td>' + short(x.possible) + '</td><td class="g">' + short(x.done) + '</td><td>' + (x.possible ? Math.round(x.done * 100 / x.possible) + '%' : '–') + '</td><td>' + short(x.why) + '</td><td class="r">' + short(x.lost) + '</td><td>' + short(x.open) + '</td></tr>'; }).join('') + '</table></div>';
+  };
+  if (SR.unit === 'all' && !d.scopeUnit) h += '<div class="csec">Unit-wise</div>' + tbl(d.units, 'Unit');
+  h += '<div class="csec">STO-wise</div>' + tbl(srF(d.stos).slice().sort(function (a, b) { return a.unit === b.unit ? (a.sto > b.sto ? 1 : -1) : a.unit > b.unit ? 1 : -1; }), 'STO');
+  var why = srF(d.why), rs = {}; why.forEach(function (x) { var r = rs[x.reason] = rs[x.reason] || { n: 0, a: 0 }; r.n++; r.a += x.amount; });
+  h += '<div class="csec">Reasons given</div>' + (why.length ? '<div class="srw"><table class="srtb"><tr><th class="l">Reason</th><th>GSTINs</th><th>Amount</th></tr>' + Object.keys(rs).sort(function (a, b) { return rs[b].a - rs[a].a; }).map(function (k) { return '<tr><td class="l">' + esc(k) + '</td><td>' + rs[k].n + '</td><td>' + short(rs[k].a) + '</td></tr>'; }).join('') + '</table></div>' : '<div class="hint" style="padding:0 16px">No reasons given this month.</div>');
+  var list = function (title, rows, cols) {
+    return '<div class="csec">' + title + ' <span>' + rows.length + '</span></div>' + (rows.length ? '<div class="srw"><table class="srtb"><tr>' + cols.map(function (c) { return '<th' + (c[2] ? ' class="l"' : '') + '>' + c[0] + '</th>'; }).join('') + '</tr>' +
+      rows.slice(0, 200).map(function (x) { return '<tr>' + cols.map(function (c) { return '<td' + (c[2] ? ' class="l"' : '') + '>' + c[1](x) + '</td>'; }).join('') + '</tr>'; }).join('') + '</table></div>' : '<div class="hint" style="padding:0 16px">None.</div>');
+  };
+  h += list('Still open', op, [['Taxpayer', function (x) { return esc(x.name) + '<small>' + esc(x.gstin) + '</small>'; }, 1], ['STO', function (x) { return esc(shortU(x.unit)) + ' · ' + esc(x.sto); }, 1], ['Amount', function (x) { return short(x.amount); }], ['Days', function (x) { return x.days > 3 ? '<b class="r">' + x.days + '</b>' : x.days; }]]);
+  h += list('Lost', lost, [['Taxpayer', function (x) { return esc(x.name) + '<small>' + esc(x.gstin) + '</small>'; }, 1], ['STO', function (x) { return esc(shortU(x.unit)) + ' · ' + esc(x.sto); }, 1], ['Amount', function (x) { return short(x.amount); }], ['How', function (x) { return esc(x.how) + '<small>' + dmy(x.on) + '</small>'; }, 1]]);
+  h += list('Corrections of set-off entries', srF(d.corrections), [['Date', function (x) { return esc(x.on).slice(0, 5); }, 1], ['Unit · STO', function (x) { return esc(shortU(x.unit)) + ' · ' + esc(x.sto); }, 1], ['What changed', function (x) { return esc(x.change) + ': <s>' + esc(x.old) + '</s> → ' + esc(x.nw) + '<small>' + esc(x.demandId) + ' · ' + esc(x.name) + '</small>'; }, 1], ['By · reason', function (x) { return esc(x.by) + '<small>' + esc(x.reason) + '</small>'; }, 1]]);
+  h += '<p class="hint" style="margin:12px 16px 24px;text-align:center">Set off = any recovery entered on those demands after the balance was seen. Lost = "Ledger already used" given by the STO, or a later upload shows the balance gone with no recovery entered.</p>';
+  $('sSoRep').innerHTML = h;
+}
+function soRepRows() {
+  var d = SR.d, t = srTot();
+  return {
+    sum: [['Set-off report', (d.scopeUnit || (S.meta && S.meta.division) || 'Division') + (SR.unit !== 'all' ? ' · ' + SR.unit : '')], ['Month', d.monthLabel], ['As on', d.asOn], ['Last BOWeb upload', d.lastUpload || '–'], [],
+      ['Became possible (Rs)', t.possible], ['Set off (Rs)', t.done], ['Reason given (Rs)', t.why], ['Lost (Rs)', t.lost], ['Still open (Rs)', t.open], ['Set-off entries this month', d.entries], ['Confirmed by BOWeb', d.confirmed]],
+    days: [['Date', 'Opening', 'New', 'Set off', 'Reason given', 'Lost', 'Closing']].concat(srDays().map(function (x) { return [dmy(x.date), x.open, x.nw, x.done, x.why, x.lost, x.close]; })),
+    units: [['Unit', 'Possible', 'Set off', 'Reason given', 'Lost', 'Open']].concat(d.units.map(function (x) { return [x.unit, x.possible, x.done, x.why, x.lost, x.open]; })),
+    stos: [['Unit', 'STO', 'Name', 'Possible', 'Set off', 'Reason given', 'Lost', 'Open']].concat(srF(d.stos).map(function (x) { return [x.unit, x.sto, x.name, x.possible, x.done, x.why, x.lost, x.open]; })),
+    why: [['Unit', 'STO', 'GSTIN', 'Taxpayer', 'Reason', 'Remark', 'By', 'On', 'Amount']].concat(srF(d.why).map(function (x) { return [x.unit, x.sto, x.gstin, x.name, x.reason, x.remark, x.by, dmy(x.on), x.amount]; })),
+    lost: [['Unit', 'STO', 'GSTIN', 'Taxpayer', 'Amount', 'How', 'On']].concat(srF(d.lost).map(function (x) { return [x.unit, x.sto, x.gstin, x.name, x.amount, x.how, dmy(x.on)]; })),
+    open: [['Unit', 'STO', 'GSTIN', 'Taxpayer', 'Amount', 'Days open']].concat(srF(d.open).map(function (x) { return [x.unit, x.sto, x.gstin, x.name, x.amount, x.days]; })),
+    corr: [['Date', 'Unit', 'STO', 'Demand ID', 'Taxpayer', 'Change', 'Old', 'New', 'Reason', 'By']].concat(srF(d.corrections).map(function (x) { return [x.on, x.unit, x.sto, x.demandId, x.name, x.change, x.old, x.nw, x.reason, x.by]; }))
+  };
+}
+function soRepXlsx() {
+  busy(true);
+  loadXlsx().then(function (X) {
+    var r = soRepRows(), wb = X.utils.book_new();
+    [['Summary', r.sum], ['Day by day', r.days], ['Unit-wise', r.units], ['STO-wise', r.stos], ['Reasons', r.why], ['Lost', r.lost], ['Still open', r.open], ['Corrections', r.corr]].forEach(function (x) {
+      var ws = X.utils.aoa_to_sheet(x[1]); ws['!cols'] = (x[1][0] || []).map(function () { return { wch: 16 }; }); X.utils.book_append_sheet(wb, ws, x[0]); });
+    X.writeFile(wb, ('Set-off-Report-' + (SR.d.scopeUnit || (SR.unit === 'all' ? 'Division' : SR.unit)) + '-' + SR.d.monthLabel).replace(/[^\w-]+/g, '-') + '.xlsx'); busy(false);
+  }).catch(function (e) { busy(false); toast(String(e)); });
+}
+function soRepPdf() {
+  var d = SR.d, t = srTot(), scope = d.scopeUnit || (SR.unit === 'all' ? (S.meta && S.meta.division) || 'Division' : SR.unit), H = [];
+  var tb = function (rows, nums) { return '<table><tr>' + rows[0].map(function (c, i) { return '<th' + (i < nums ? ' class="l"' : '') + '>' + esc(c) + '</th>'; }).join('') + '</tr>' +
+    rows.slice(1).map(function (r) { return '<tr>' + r.map(function (c, i) { return '<td' + (i < nums ? ' class="l"' : '') + '>' + (typeof c === 'number' ? short(c) : esc(c)) + '</td>'; }).join('') + '</tr>'; }).join('') + '</table>'; };
+  var r = soRepRows();
+  H.push(rvHead({}, 'Set-off Report · ' + esc(scope), 'Ledger set-off · GSTIN-wise from the BOWeb ledger', 'Month: <b>' + esc(d.monthLabel) + '</b><br>As on: <b>' + esc(d.asOn) + '</b><br>Last upload: <b>' + esc(d.lastUpload || '–') + '</b>'));
+  H.push(rvH2('A', 'At a glance') + '<div class="k k5">' + rvK('Became possible', rvR(t.possible)) + rvK('Set off', rvR(t.done), t.possible ? Math.round(t.done * 100 / t.possible) + '%' : '') + rvK('Reason given', rvR(t.why)) + rvK('Lost', '<span class="red">' + rvR(t.lost) + '</span>') + rvK('Still open', rvR(t.open)) + '</div>');
+  if (SR.unit === 'all') H.push(rvH2('B', 'Day by day', 'Opening + New − Set off − Reason − Lost = Closing') + tb(r.days, 1));
+  if (SR.unit === 'all' && !d.scopeUnit) H.push(rvH2('C', 'Unit-wise') + tb(r.units, 1));
+  H.push(rvH2('D', 'STO-wise') + tb(r.stos, 3));
+  H.push(rvH2('E', 'Reasons given') + (r.why.length > 1 ? tb(r.why.map(function (x) { return x.slice(0, 8).concat([x[8]]); }), 8) : '<div class="mut">None</div>'));
+  H.push(rvH2('F', 'Lost') + (r.lost.length > 1 ? tb(r.lost, 4) : '<div class="mut">None</div>'));
+  H.push(rvH2('G', 'Still open') + (r.open.length > 1 ? tb(r.open, 4) : '<div class="mut">None</div>'));
+  H.push(rvH2('H', 'Corrections of set-off entries') + (r.corr.length > 1 ? tb(r.corr.map(function (x, i) { return i ? [x[0], x[2], x[3], x[5], x[6] + ' → ' + x[7], x[8], x[9]] : ['Date', 'STO', 'Demand ID', 'Change', 'Old → New', 'Reason', 'By']; }), 7) : '<div class="mut">None</div>'));
+  RV.html = '<div class="rv">' + H.join('') + '</div>'; RV.title = ('Set-off-Report-' + scope + '-' + d.monthLabel).replace(/[^\w]+/g, '-');
+  show('sRev', { mode: 'bar', t: 'Set-off Report', s: scope + ' · ' + d.monthLabel });
+  $('revBody').innerHTML = RV.html; revFit();
+}
+function soRepImage() {
+  var go = function () { CMP.scope = S.role === 'unit' ? S.ownUnit : (SR.unit === 'all' ? 'div' : SR.unit); cmpPicker({ rec: false, so: true, act: false }); };
+  if (CMP.rep && CMP.act) { go(); return; }
+  busy(true);
+  Promise.all([api('getReport', ''), api('getActivity', S.role, S.role === 'unit' ? (S.ownUnit || '') : '', S.pin)]).then(function (x) { busy(false); CMP.rep = x[0]; CMP.act = x[1]; go(); })
+    .catch(function (e) { busy(false); toast(String(e)); });
+}
+
 /* ---------- WhatsApp image (canvas) ---------- */
-function cmpImage() {
-  var c = cmpData(); busy(true);
+function cmpPicker(preset) {
+  var pk = preset || cmpPick(), ov = document.createElement('div'); ov.className = 'ov'; ov.id = 'pkOv';
+  var row = function (k, t, sub) { return '<button class="pkr' + (pk[k] ? ' on' : '') + '" onclick="cmpPk(\'' + k + '\')" id="pk_' + k + '"><i>' + (pk[k] ? '&#10003;' : '') + '</i><span><b>' + t + '</b><small>' + sub + '</small></span></button>'; };
+  ov.innerHTML = '<div class="sheet"><div class="grab"></div><b class="zst">Image for WhatsApp</b><div class="zss">Tick what to show – one, two or all three</div><div class="pkl">' +
+    row('rec', 'Recovery', '₹ recovered, % of target') + row('so', 'Ledger set-off', '% set off of what was possible') + row('act', 'Actions', 'actions per case') +
+    '</div><div id="pkErr" class="err"></div><button class="btn" onclick="cmpPkGo()">Make image</button></div>';
+  ov.onclick = function (e) { if (e.target === ov) ov.remove(); };
+  document.body.appendChild(ov); CMP.pk = pk;
+}
+function cmpPk(k) { CMP.pk[k] = !CMP.pk[k]; var b = $('pk_' + k); b.classList.toggle('on', CMP.pk[k]); b.querySelector('i').innerHTML = CMP.pk[k] ? '&#10003;' : ''; }
+function cmpPkGo() {
+  var pk = CMP.pk; if (!pk.rec && !pk.so && !pk.act) { $('pkErr').textContent = 'Tick at least one.'; return; }
+  store('cmpPick', JSON.stringify(pk)); var o = $('pkOv'); if (o) o.remove(); cmpImage(pk);
+}
+function cmpImage(pk) {
+  var c = cmpData(pk || cmpPick()); busy(true);
   var logo = new Image(); logo.src = 'logo-badge-sm.png';
   var fonts = document.fonts && document.fonts.load ? Promise.all(['400 12px Inter', '600 12px Inter', '700 12px Inter'].map(function (f) { return document.fonts.load(f); })).catch(function () {}) : Promise.resolve();
   var ready = new Promise(function (res) { logo.onload = function () { res(true); }; logo.onerror = function () { res(false); }; setTimeout(function () { res(false); }, 3000); });
@@ -2390,7 +2903,7 @@ function cmpDraw(ctx, c, logo, measure) {
   }
   rr(18, 16, 48, 48, 12, '#FFFFFF', null);
   if (!measure) { ctx.strokeStyle = '#D9B262'; ctx.lineWidth = 2; ctx.stroke(); if (logo) ctx.drawImage(logo, 22, 20, 40, 40); }
-  font(700, 19); txt(fit((c.div ? c.title : c.title) + ' · Weekly position', W - 100), 78, 40, '#FFFFFF');
+  font(700, 19); txt(fit(c.title + ' · ' + c.name, W - 100), 78, 40, '#FFFFFF');
   font(400, 12); txt('90+ Days GST Recovery · ' + (c.div ? 'Unit-wise' : 'STO-wise' + (S.role === 'unit' ? ' · for Unit Head' : '')), 78, 58, 'rgba(255,255,255,.85)');
   var mo = rep.monthLabel + (rep.isCurrent ? ' · Day ' + Number(String(CMP.act.today).slice(8, 10)) + ' of ' + new Date(Number(rep.month.slice(0, 4)), Number(rep.month.slice(5, 7)), 0).getDate() : '');
   font(700, 12); var mw = ctx.measureText(mo).width + 22; rr(18, 80, mw, 24, 12, '#D9B262', null); txt(mo, 29, 96, '#0B2160');
@@ -2412,10 +2925,11 @@ function cmpDraw(ctx, c, logo, measure) {
       font(700, n > 7 ? 9.5 : 11); txt(it.top, cx, base - bh - 5, gold ? '#9A7020' : '#0B2160', 'center');
       font(700, n > 7 ? 9.5 : 11); txt(fit(it.k, cw - 2), cx, base + 15, '#0B2160', 'center');
       font(400, n > 7 ? 8.5 : 9.5); txt(fit(it.sub, cw - 2), cx, base + 28, '#888888', 'center');
+      if (it.red) txt(fit(it.red, cw - 2), cx, base + 40, '#C33441', 'center');
     });
     y += h + 8;
   };
-  if (c.rec.length) { bars('Recovery made', '% of target below', c.rec); bars('Ledgers checked', '% of Recoverable cases, last ' + rep.freshDays + ' days', c.led); bars('Actions taken', 'per case below', c.act); }
+  if (c.rec.length) { if (c.pk.rec) bars('Recovery made', '% of target below', c.rec); if (c.pk.so) bars('Ledger set-off', '% set off of what was possible', c.so); if (c.pk.act) bars('Actions taken', 'per case below', c.act); }
   // need attention
   y += 4;
   var chips = function (list, x0, w, y0, red) {             // 2 columns of chips, returns height used
@@ -2429,7 +2943,7 @@ function cmpDraw(ctx, c, logo, measure) {
     });
     return rows ? rows * (ch + 5) - 5 : 0;
   };
-  var attH0 = y, title = '⚠  STOs with no update in the last ' + CMP_DAYS + ' days (' + c.att.length + ')';
+  var attH0 = y, title = '⚠  Needs attention (' + c.att.length + ')' + (c.pk.so ? ' · no update ' + CMP_DAYS + ' d or set-off open 3+ d' : ' · no update in ' + CMP_DAYS + ' days');
   var inner = 0, groups = [];
   if (c.att.length && c.div) { var gu = {}; c.att.forEach(function (a) { (gu[a.unit] = gu[a.unit] || []).push(a); }); groups = unitsOf(rep.rows).filter(function (u) { return gu[u]; }).map(function (u) { return [u, gu[u]]; }); }
   // measure body height
@@ -2448,10 +2962,11 @@ function cmpDraw(ctx, c, logo, measure) {
     var gh = Math.max(Math.ceil(gp[1].length / 2) * 29 - 5 + 12, 30);
     if (!measure) { ctx.fillStyle = '#F7E1E3'; ctx.fillRect(M + 1, by, W - 2 * M - 2, 1); ctx.fillStyle = '#FFF5F6'; ctx.fillRect(M + 1, by + 1, 92, gh - 1); }
     font(700, 10.5); wrap(gp[0], 82).forEach(function (l, k) { txt(l, M + 9, by + 17 + k * 13, '#A1182B'); });
-    chips(gp[1].map(function (a) { return [a.sto + (a.name ? ' · ' + a.name : ''), attDays(a)]; }), M + 100, W - 2 * M - 108, by + 6, true);
+    chips(gp[1].map(function (a) { return [a.sto + (a.name ? ' · ' + a.name : ''), a.val]; }), M + 100, W - 2 * M - 108, by + 6, true);
     by += gh;
   });
-  else chips(c.att.map(function (a) { return [a.sto + (a.name ? ' · ' + a.name : ''), attDays(a)]; }), M + 8, W - 2 * M - 16, by + 7, true);
+  else chips(c.att.map(function (a) { return [a.sto + (a.name ? ' · ' + a.name : ''), a.val]; }), M + 8, W - 2 * M - 16, by + 7, true);
+  if (c.pk.so && CMP.act.soUpload) { /* footer note below */ }
   if (!measure) ctx.restore();
   y += boxH + 9;
   // most active
@@ -2474,7 +2989,7 @@ function cmpDraw(ctx, c, logo, measure) {
   // footer
   y += 6;
   if (!measure) { ctx.strokeStyle = '#D8D2C2'; ctx.setLineDash([4, 3]); ctx.beginPath(); ctx.moveTo(M, y); ctx.lineTo(W - M, y); ctx.stroke(); ctx.setLineDash([]); }
-  font(400, 10); txt('90+ Days GST Recovery app', M, y + 18, '#777777'); txt(rep.division || '', W - M, y + 18, '#777777', 'right');
+  font(400, 10); txt('90+ Days GST Recovery app' + (c.pk.so && CMP.act.soUpload ? ' · last BOWeb upload ' + CMP.act.soUpload : ''), M, y + 18, '#777777'); txt(rep.division || '', W - M, y + 18, '#777777', 'right');
   return y + 30;
 }
 function cmpPreview(cv, c) {
