@@ -1,5 +1,5 @@
 /* STO Recovery App – Gandhinagar Division · version 2 · Developed by Mehul Ranavasiya */
-var APP_VER = '2.38', API_NEED = '2.38';   // API_NEED = version of Code.gs this app needs
+var APP_VER = '2.39', API_NEED = '2.39';   // API_NEED = version of Code.gs this app needs
 var API_URL = (window.APP_CONFIG && window.APP_CONFIG.apiUrl) || '';
 var S = { meta: null, role: '', unit: '', sto: '', pin: '', by: '', d: null, stack: [], screen: '', head: null, cur: null,
           catF: '', ledF: 'todo', listMode: 'rec', listF: 'all', catSel: '', recMode: '', actType: '', fld: {} };
@@ -1512,7 +1512,10 @@ function openOff() {
   S.offHead = { mode: 'bar', t: ROLE_NAMES[r], s: sub };
   show('sOff', S.offHead, { reset: [{ id: 'sRole', head: { mode: 'bar', t: 'Monitoring Officers Login', s: S.meta.division } }] });
   var opts = S.meta.units.map(function (u) { return '<option' + (u.name === (S.offUnit || S.ownUnit) ? ' selected' : '') + '>' + esc(u.name) + '</option>'; }).join('');
-  $('offUnitBox').innerHTML = r === 'unit' ? '' : '<div class="sec"><h4><i>' + ic('building') + '</i>Unit</h4><select id="offUnit" style="margin-top:8px" onchange="S.offUnit=this.value">' + opts + '</select><div class="hint">Used for the Unit Review Sheet and for viewing cases.</div></div>';
+  var ms = (S.meta.months && S.meta.months.length ? S.meta.months : [[S.meta.month, S.meta.monthLabel]]);
+  var mopt = ms.map(function (x) { return '<option value="' + esc(x[0]) + '"' + (x[0] === (S.offMonth || S.meta.month) ? ' selected' : '') + '>' + esc(x[1]) + (x[0] === S.meta.month ? ' (current)' : '') + '</option>'; }).join('');
+  $('offUnitBox').innerHTML = (r === 'unit' ? '' : '<div class="sec"><h4><i>' + ic('building') + '</i>Unit</h4><select id="offUnit" style="margin-top:8px" onchange="S.offUnit=this.value">' + opts + '</select><div class="hint">Used for the Unit Review Sheet and for viewing cases.</div></div>') +
+    '<div class="sec"><h4><i>' + ic('calendar') + '</i>Review Sheet month</h4><select id="offMonth" style="margin-top:8px" onchange="S.offMonth=this.value">' + mopt + '</select><div class="hint">Choose an earlier month to download its Review Sheets.</div></div>';
   $('offAdmin').classList.toggle('hide', r !== 'admin');
   $('offWork').classList.toggle('hide', r !== 'unit');
   $('offUnitT').textContent = r === 'unit' ? S.ownUnit + ' · STO-wise' : 'Selected Unit · STO-wise';
@@ -1527,10 +1530,12 @@ function offAdmin() { busy(true); api('adminInfo', S.pin).then(function (info) {
 var RV = { fit: true };
 function openReview(scope) {
   scope = scope === 'unit' ? offUnit() : 'ALL';
+  var mon = ($('offMonth') && $('offMonth').value) || S.meta.month;
   busy(true);
-  Promise.all([api('getReview', S.role, S.ownUnit || '', S.pin, scope), api('getSetoffReport', S.role, S.ownUnit || '', S.pin).catch(function () { return null; })]).then(function (x) {
+  Promise.all([api('getReview', S.role, S.ownUnit || '', S.pin, scope, mon), api('getSetoffReport', S.role, S.ownUnit || '', S.pin, mon).catch(function () { return null; })]).then(function (x) {
     var d = x[0]; d.so = x[1];
     busy(false); RV.d = d; RV.html = scope === 'ALL' ? divSheet(d) : unitSheet(d, scope);
+    if (d.closed) RV.html = RV.html.replace('<div class="rv">', '<div class="rv"><div class="rvclosed">Month closed: ' + esc(d.monthLabel) + '. Cases and categories are as saved when the month ended; recoveries, actions and corrections are of that month. Ledger check dates and last-update dates are not kept for closed months, so those figures show as nil.</div>');
     RV.title = (scope === 'ALL' ? 'Division-Review-Sheet-' + d.division : 'Unit-Review-Sheet-' + scope).replace(/[^\w]+/g, '-') + '-' + d.monthLabel;
     show('sRev', { mode: 'bar', t: scope === 'ALL' ? 'Division Review Sheet' : 'Unit Review Sheet', s: (scope === 'ALL' ? 'Unit-wise · ' : scope + ' · STO-wise · ') + d.monthLabel });
     $('revBody').innerHTML = RV.html; revFit();
