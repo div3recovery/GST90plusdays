@@ -253,6 +253,12 @@
     <div class="upf"><button class="btn sec2" style="margin:0" onclick="upPick()"><svg class="ic"><use href="#i-sheet"/></svg> Choose Excel file</button><span id="upName">No file chosen</span></div>
     <div id="upPrev"></div>
   </div>
+  <div class="sec"><h4><i><svg class="ic"><use href="#i-lock"/></svg></i>Corrected categories (Admin) &amp; lock</h4>
+    <div class="hint" style="font-size:12.5px;line-height:1.55;margin-top:6px">Upload your corrected Excel – any sheet with <b>Demand ID</b> and <b>Category</b> (or "Corrected Category"; "Category Details" optional). The "Category lists" download from this screen works as it is: correct the Category column of "All cases". Your category <b>replaces the STO's decision</b>; you see every change before saving, then lock.</div>
+    <input type="file" id="cfFile" accept=".xlsx,.xls,.xlsm,.csv" class="hide" onchange="cfFileChosen(this)">
+    <div class="upf"><button class="btn sec2" style="margin:0" onclick="cfPick()"><svg class="ic"><use href="#i-sheet"/></svg> Choose corrected Excel</button><span id="cfName">No file chosen</span></div>
+    <div id="cfPrev"></div>
+  </div>
   <div class="sec"><h4><i><svg class="ic"><use href="#i-sheet"/></svg></i>Sheets from BOWeb</h4>
     <div class="hint" style="font-size:12.5px;line-height:1.55;margin-top:6px"><b>1. Demand break-up</b> – the Excel made by the Demand Break-up tool (Closing Balance, head-wise). Matched by <b>Demand ID</b>. The break-up then shows in each case and STOs / staff need not enter it.</div>
     <input type="file" id="boFile_brk" accept=".xlsx,.xls,.xlsm" class="hide" onchange="boFileChosen('brk',this)">

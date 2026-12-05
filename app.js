@@ -1,5 +1,5 @@
 /* STO Recovery App – Gandhinagar Division · version 2 · Developed by Mehul Ranavasiya */
-var APP_VER = '2.39', API_NEED = '2.39';   // API_NEED = version of Code.gs this app needs
+var APP_VER = '2.40', API_NEED = '2.40';   // API_NEED = version of Code.gs this app needs
 var API_URL = (window.APP_CONFIG && window.APP_CONFIG.apiUrl) || '';
 var S = { meta: null, role: '', unit: '', sto: '', pin: '', by: '', d: null, stack: [], screen: '', head: null, cur: null,
           catF: '', ledF: 'todo', listMode: 'rec', listF: 'all', catSel: '', recMode: '', actType: '', fld: {} };
@@ -1854,6 +1854,82 @@ function upApply() {
     api('adminInfo', S.pin).then(function (info) { renderAdmin(info); }).catch(function () {});
   }).catch(function (e) { busy(false); toast(String(e)); });
 }
+/* ================= ADMIN: CORRECTED CATEGORIES (replace STO decisions, then lock) ================= */
+var CF = {};
+function cfPick() { $('cfFile').value = ''; $('cfFile').click(); }
+/** any sheet with "Demand ID" + a category column → [demandId, category, details|null] */
+function cfParse(rows) {
+  var key = function (s) { return String(s == null ? '' : s).replace(/\s+/g, '').toLowerCase(); };
+  var hi = rows.findIndex(function (r, i) { return i < 30 && r.map(key).indexOf('demandid') >= 0; });
+  if (hi < 0) return null;
+  var ks = rows[hi].map(key), di = ks.indexOf('demandid');
+  var score = function (k) {                       // which column holds the corrected category
+    if (/before|proposed|stodecision|previous|old/.test(k)) return 0;
+    if (/(corrected|final|revised|admin|new)category/.test(k) || /category\(corrected|category\(final/.test(k)) return 4;
+    if (k === 'category') return 3;
+    if (k.indexOf('recoverystatusason') === 0) return 2;
+    if (/^category/.test(k) && k.indexOf('details') < 0) return 1;
+    return 0; };
+  var ci = -1, best = 0; ks.forEach(function (k, i) { var sc = score(k); if (sc > best) { best = sc; ci = i; } });
+  if (ci < 0) throw 'A category column was not found next to "Demand ID". Name it "Category" (or "Corrected Category").';
+  var ti = ks.findIndex(function (k) { return k === 'categorydetails' || k === 'details' || k === 'correctedcategorydetails'; });
+  CF.col = String(rows[hi][ci]).trim(); CF.detCol = ti >= 0 ? String(rows[hi][ti]).trim() : '';
+  var out = [];
+  rows.slice(hi + 1).forEach(function (r) { var id = String(r[di] == null ? '' : r[di]).trim(); if (!id || key(id) === 'demandid') return; out.push([id, String(r[ci] == null ? '' : r[ci]).trim(), ti >= 0 ? String(r[ti] == null ? '' : r[ti]).trim() : null]); });
+  return out;
+}
+function cfFileChosen(inp) {
+  var f = inp.files && inp.files[0]; if (!f) return;
+  $('cfName').textContent = f.name; $('cfPrev').innerHTML = ''; busy(true);
+  loadXlsx().then(function (X) {
+    return f.arrayBuffer().then(function (buf) {
+      var wb = X.read(buf, { type: 'array' }), data = null;
+      var names = wb.SheetNames.slice().sort(function (a, b) { return (b === 'All cases') - (a === 'All cases'); });   // the app's own download: use "All cases"
+      names.some(function (n) { data = cfParse(X.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: false, defval: '' })); return !!data; });
+      if (!data) throw 'No sheet with a "Demand ID" column found in this file.';
+      if (!data.length) throw 'The sheet has no rows below the header.';
+      CF.rows = data;
+      return api('previewCatFix', S.pin, data);
+    });
+  }).then(function (p) { busy(false); CF.prev = p; cfRender(p); }).catch(function (e) { busy(false); cfErr(e); });
+}
+function cfErr(e) {
+  if (/Unknown request/.test(String(e))) { $('cfPrev').innerHTML = verBan('older'); return; }
+  $('cfPrev').innerHTML = '<div class="ban" style="margin:10px 0 0;background:#FBE1E3;border-color:#F3C3C8;color:#A1182B"><b>' + ic('alert') + ' File not accepted</b>' + esc(String(e)) + '</div>';
+}
+function cfRender(p) {
+  if (p.apiVer !== API_NEED) { $('cfPrev').innerHTML = verBan(p.apiVer); return; }
+  var done = p.saved != null, bad = p.badCount > 0, html = '<div class="upbox"><div class="uph">' + ic('sheet') + '<div><b>Corrected categories · ' + esc(p.monthLabel) + '</b><span>' + p.inFile + ' rows · column "' + esc(CF.col || 'Category') + '"' + (CF.detCol ? ' · details from "' + esc(CF.detCol) + '"' : '') + '</span></div></div>';
+  html += '<div class="upc"><span><b>' + p.changed + '</b>categor' + (p.changed === 1 ? 'y' : 'ies') + (done ? ' corrected' : ' will change') + '</span><span><b>' + p.same + '</b>already correct</span><span><b>' + p.notInAppCount + '</b>not in app</span><span><b>' + (p.badCount + p.blank) + '</b>blank / not understood</span></div>';
+  if (p.moves.length) html += '<table class="upt"><tr><th>Change</th><th>Cases</th></tr>' + p.moves.map(function (m) { var a = m.move.split(' → '); return '<tr' + (a[1] === 'Recoverable' ? ' class="rc"' : '') + '><td>' + esc(CAT_SHORT[a[0]] || a[0]) + ' → <b>' + esc(CAT_SHORT[a[1]] || a[1]) + '</b></td><td>' + m.n + '</td></tr>'; }).join('') + '</table>';
+  if (p.units.length) html += '<table class="upt"><tr><th>Unit</th><th>Cases in file</th><th>Corrected</th></tr>' + p.units.map(function (u) { return '<tr><td>' + esc(u.unit) + '</td><td>' + u.cases + '</td><td>' + (u.changed ? '<b>' + u.changed + '</b> · ₹' + short(u.amt) : '–') + '</td></tr>'; }).join('') + '</table>';
+  if (p.stos.length) html += '<table class="upt"><tr><th>STO (mistakes)</th><th>Corrected</th><th>of</th></tr>' + p.stos.map(function (x) { return '<tr><td>' + esc(x.unit) + ' · ' + esc(x.sto) + '</td><td><b>' + x.changed + '</b></td><td>' + x.cases + '</td></tr>'; }).join('') + '</table>';
+  if (p.list.length) html += '<details class="cfl"><summary>See the ' + p.list.length + ' case' + (p.list.length > 1 ? 's' : '') + '</summary><div style="overflow-x:auto"><table class="upt"><tr><th>Unit · STO</th><th>Demand ID · Name</th><th>From → To</th></tr>' + p.list.map(function (c) { return '<tr><td>' + esc(c.unit) + '<br><small>' + esc(c.sto) + '</small></td><td>' + esc(c.demandId) + '<br><small>' + esc(c.name) + ' · ₹' + short(c.pending) + '</small></td><td><small>' + esc(CAT_SHORT[c.from] || c.from) + (c.by === 'proposed' ? ' (not decided)' : '') + '</small><br><b>' + esc(CAT_SHORT[c.to] || c.to) + '</b></td></tr>'; }).join('') + '</table></div></details>';
+  if (bad) html += '<div class="ban" style="margin:10px 0 0;background:#FBE1E3;border-color:#F3C3C8;color:#A1182B"><b>' + ic('alert') + ' ' + p.badCount + (p.badCount > 1 ? ' cases' : ' case') + ': category not understood – left as they are</b>' +
+    p.bad.map(function (b) { return esc(b.unit) + ' · ' + esc(b.demandId) + ' · ' + esc(b.name) + ' – "' + esc(b.text) + '"'; }).join('<br>') + (p.badCount > p.bad.length ? '<br>…' : '') + '<br>Use one of: Recoverable · NCLT / Liquidation · Tribunal / HC / SC / Court · Other (Rectification, Revision, Litigation) · Paid via DRC-03 (not in DCR).</div>';
+  if (p.blank) html += '<div class="ban info" style="margin:10px 0 0"><b>' + p.blank + ' rows with blank category</b>Left as they are.</div>';
+  if (p.notInAppCount) html += '<div class="ban info" style="margin:10px 0 0"><b>Not in the app (' + p.notInAppCount + ') – left out</b><span style="word-break:break-all">' + p.notInApp.map(esc).join(', ') + (p.notInAppCount > p.notInApp.length ? ' …' : '') + '</span></div>';
+  if (done) {
+    html += '<div class="ban ok" style="margin:10px 0 0"><b>' + ic('check') + ' Saved: ' + p.saved + ' categories corrected' + (p.lockedNow ? ' · categories locked' : '') + '</b>' + (p.locked ? 'STOs now see the corrected categories as final. Download the final lists below.' : 'Not locked yet – STOs could still change them. Lock below when ready.') + ' Each correction is in the Category Log as "Corrected by Admin" (with the STO\'s category).</div>';
+  } else if (p.changed || p.same) {
+    html += (p.locked ? '' : '<label class="oifull"><input type="checkbox" id="cfLock" checked> <span><b>Lock categories for ' + esc(p.monthLabel) + ' after saving</b> – undecided cases not in this file become Recoverable; STOs cannot change categories this month.</span></label>') +
+      '<button class="btn" onclick="cfApply()">' + ic('check') + ' Save ' + p.changed + ' correction' + (p.changed === 1 ? '' : 's') + (p.locked ? '' : ' &amp; lock') + '</button>' +
+      '<div class="hint" style="text-align:center">Admin\'s category replaces the STO\'s decision. ' + (p.locked ? 'Categories are already locked – the correction still applies.' : '') + '</div>';
+  }
+  $('cfPrev').innerHTML = html + '</div>';
+  if (!done && !p.locked) { var cb = $('cfLock'), b = $('cfPrev').querySelector('.btn'); cb.onchange = function () { b.innerHTML = ic('check') + ' Save ' + p.changed + ' correction' + (p.changed === 1 ? '' : 's') + (cb.checked ? ' &amp; lock' : ''); }; }
+}
+function cfApply() {
+  var p = CF.prev; if (!p || !CF.rows) return;
+  var lk = !p.locked && $('cfLock') && $('cfLock').checked;
+  if (!confirm('Save ' + p.changed + ' corrected categories for ' + p.monthLabel + '?' + (lk ? '\n\nCategories will then be LOCKED – STOs cannot change them this month.' : ''))) return;
+  busy(true);
+  api('applyCatFix', S.pin, CF.rows, lk).then(function (r) {
+    busy(false); CF.rows = null; CF.prev = null; cfRender(r); toast('Saved ✓');
+    try { localStorage.removeItem('rec2_report'); } catch (e) {}
+    api('adminInfo', S.pin).then(function (info) { renderAdmin(info); }).catch(function () {});
+  }).catch(function (e) { busy(false); cfErr(e); });
+}
 function dlLists() {
   busy(true);
   Promise.all([loadXlsx(), api('monthList', S.pin)]).then(function (a) {
@@ -1869,12 +1945,12 @@ function dlLists() {
     });
     sum.push(['Total'].concat(tot.reduce(function (a, x) { return a.concat(x); }, [])).concat(T));
     var ws = X.utils.aoa_to_sheet(sum); ws['!cols'] = [{ wch: 22 }].concat(sum[2].slice(1).map(function () { return { wch: 16 }; })); X.utils.book_append_sheet(wb, ws, 'Summary');
-    var add = function (name, rows) { var s = X.utils.aoa_to_sheet([d.headers].concat(rows)); s['!cols'] = [22, 8, 10, 18, 18, 12, 17, 40, 12, 9, 30, 16, 16, 30, 30, 30, 26, 40, 18].map(function (w) { return { wch: w }; }); s['!autofilter'] = { ref: 'A1:S' + (rows.length + 1) }; X.utils.book_append_sheet(wb, s, name); };
+    var add = function (name, rows) { var s = X.utils.aoa_to_sheet([d.headers].concat(rows)); s['!cols'] = [22, 8, 10, 18, 18, 12, 17, 40, 12, 9, 30, 16, 16, 30, 30, 30, 26, 40, 18, 30].map(function (w) { return { wch: w }; }); s['!autofilter'] = { ref: 'A1:' + X.utils.encode_col(d.headers.length - 1) + (rows.length + 1) }; X.utils.book_append_sheet(wb, s, name); };
     var sorted = d.rows.slice().sort(function (a, b) { return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : (b[pi] || 0) - (a[pi] || 0); });
     add('All cases', sorted);
     var SN = { 'Recoverable': 'Recoverable', 'Tribunal / HC / SC / Court': 'Tribunal-HC-SC-Court', 'NCLT / Liquidation': 'NCLT-Liquidation', 'Other (Rectification, Revision, Litigation)': 'Other (Rect-Rev-Litig)', 'Paid via DRC-03 (not in DCR)': 'Paid DRC-03 not in DCR', 'Not decided': 'Not decided' };
     cats.forEach(function (c) { add(SN[c] || c.slice(0, 30), sorted.filter(function (r) { return r[ci] === c; })); });
-    var di = d.headers.indexOf('STO decision'); if (di >= 0) { var chg = sorted.filter(function (r) { return r[di] === 'Changed by STO'; }); if (chg.length) add('Changed by STOs', chg); }
+    var di = d.headers.indexOf('STO decision'); if (di >= 0) { var chg = sorted.filter(function (r) { return r[di] === 'Changed by STO'; }); if (chg.length) add('Changed by STOs', chg); var adm = sorted.filter(function (r) { return r[di] === 'Corrected by Admin'; }); if (adm.length) add('Corrected by Admin', adm); }
     X.writeFile(wb, ('Category-Lists-' + (d.locked ? 'FINAL-' : 'PROVISIONAL-') + d.division + '-' + d.monthLabel).replace(/[^\w-]+/g, '-') + '.xlsx');
     busy(false); toast('Category lists downloaded ✓');
   }).catch(function (e) { busy(false); toast(String(e)); });

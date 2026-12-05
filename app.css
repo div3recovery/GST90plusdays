@@ -857,3 +857,6 @@ input.bad{border-color:#C33441!important;background:#FFF7F8!important;color:#A11
 .pkr.on i{background:#0B2470;border-color:#0B2470}.pkr b{display:block}.pkr small{color:#5E6580;font-size:11px}
 .soln{display:flex;justify-content:space-between;gap:10px;font-size:12.5px;margin-top:8px;color:#5E6580}.soln b{color:#0B2160}
 .rvclosed{border:1.5px solid #C9993F;background:#FBF4E3;color:#6B5200;border-radius:6px;padding:6px 10px;font-size:11px;line-height:1.45;margin-bottom:8px}
+
+/* v2.40 corrected categories */
+.cfl{margin:10px 0 0;font-size:12.5px}.cfl summary{cursor:pointer;font-weight:600;color:#1F4E79;padding:4px 0}.cfl small{color:#777}
