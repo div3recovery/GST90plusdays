@@ -1,5 +1,5 @@
 /* STO Recovery App – Gandhinagar Division · version 2 · Developed by Mehul Ranavasiya */
-var APP_VER = '2.40', API_NEED = '2.40';   // API_NEED = version of Code.gs this app needs
+var APP_VER = '2.42', API_NEED = '2.42';   // API_NEED = version of Code.gs this app needs
 var API_URL = (window.APP_CONFIG && window.APP_CONFIG.apiUrl) || '';
 var S = { meta: null, role: '', unit: '', sto: '', pin: '', by: '', d: null, stack: [], screen: '', head: null, cur: null,
           catF: '', ledF: 'todo', listMode: 'rec', listF: 'all', catSel: '', recMode: '', actType: '', fld: {} };
@@ -391,24 +391,45 @@ function saveCat() {
 /* ---------------- ledger ---------------- */
 var GROUPS = { A: ['LA', 'Adjustable now'], P: ['LP', 'PMT-09 needed'], C: ['LC', 'Credit only · demand is int./penalty'],
   B: ['LB', 'Break-up needed'], N: ['LN', 'No balance'], U: ['LU', 'Not checked'] };
-function headCalc(brk, led, bal) {
-  var H4 = ['I', 'C', 'S', 'X'], remT = {}, remO = {}, left = {}, cr = {}, fromCash = 0, fromCredit = 0, taxAll = 0;
+/* THE set-off rule – same code as slCore_ / ledWork_ in Code.gs (keep both alike).
+   Cash pays only the same head and, when the minor heads are known (BOWeb Fetcher file), the same minor head: Tax→Tax, Interest→Interest …
+   Credit pays tax only (CGST→CGST, IGST · SGST→SGST, IGST · IGST→all three · Cess→Cess) and is used first. */
+function slCore(L, brk, bal, use) {
+  var H4 = ['I', 'C', 'S', 'X'], P = ['tax', 'interest', 'penalty', 'fee', 'others'], budget = Math.max(0, Number(bal) || 0), fromCash = 0, fromCredit = 0, taxAll = 0, rem = {};
+  H4.forEach(function (h) { var d = (brk && brk.h && brk.h[h]) || []; rem[h] = [0, 1, 2, 3, 4].map(function (k) { return Math.max(0, Number(d[k]) || 0); }); taxAll += rem[h][0]; });
+  var pay = function (a, b) { var i = H4.indexOf(a), j = H4.indexOf(b), x = Math.min(L.cr[i], rem[b][0], budget); if (!(x > 0)) return; L.cr[i] -= x; rem[b][0] -= x; budget -= x; fromCredit += x; if (use) use('Credit', a, b, 'tax', x); };
+  pay('C', 'C'); pay('S', 'S'); pay('X', 'X'); pay('I', 'I'); pay('C', 'I'); pay('S', 'I'); pay('I', 'C'); pay('I', 'S');
   H4.forEach(function (h, i) {
-    var d = (brk.h && brk.h[h]) || [0, 0, 0, 0, 0], tax = Number(d[0]) || 0, oth = (Number(d[1]) || 0) + (Number(d[2]) || 0) + (Number(d[3]) || 0) + (Number(d[4]) || 0);
-    var cash = Number(led.cash[i]) || 0, uO = Math.min(cash, oth), uT = Math.min(cash - uO, tax);
-    remO[h] = oth - uO; remT[h] = tax - uT; left[h] = cash - uO - uT; fromCash += uO + uT; taxAll += tax; cr[h] = Number((led.cr || [])[i]) || 0;
+    (L.cm ? [0, 1, 2, 3, 4] : [1, 2, 3, 4, 0]).forEach(function (k) {
+      var x = Math.min(L.cm ? L.cm[i][k] : L.cash[i], rem[h][k], budget, L.cash[i]); if (!(x > 0)) return;
+      if (L.cm) L.cm[i][k] -= x; L.cash[i] -= x; rem[h][k] -= x; budget -= x; fromCash += x; if (use) use('Cash', h, h, P[k], x);
+    });
   });
-  var pay = function (a, b) { var x = Math.min(cr[a], remT[b]); cr[a] -= x; remT[b] -= x; fromCredit += x; };
-  pay('C', 'C'); pay('S', 'S'); pay('X', 'X'); pay('C', 'I'); pay('S', 'I'); pay('I', 'I'); pay('I', 'C'); pay('I', 'S');
-  var rest = H4.reduce(function (a, h) { return a + remT[h] + remO[h]; }, 0), spare = H4.reduce(function (a, h) { return a + left[h]; }, 0);
-  fromCash = Math.min(fromCash, bal); fromCredit = Math.min(fromCredit, bal - fromCash);
-  var adj = fromCash + fromCredit, wrong = Math.min(spare, rest, Math.max(0, bal - adj));
+  var need = H4.reduce(function (a, h) { return a + rem[h].reduce(function (b, v) { return b + v; }, 0); }, 0), spare = L.cash.reduce(function (a, v) { return a + Math.max(0, v); }, 0);
+  return { fromCash: fromCash, fromCredit: fromCredit, wrong: Math.min(spare, need, budget), taxDue: taxAll, need: need };
+}
+/** Ledger of a BOWeb upload → working copy for slCore. */
+function ledWork(led) {
+  var n = function (v) { return Math.max(0, Number(v) || 0); }, four = function (a) { a = (a || []).slice(0, 4).map(n); while (a.length < 4) a.push(0); return a; };
+  var cm = Array.isArray(led.cm) && led.cm.length ? [0, 1, 2, 3].map(function (i) { var r = (led.cm[i] || []).slice(0, 5).map(n); while (r.length < 5) r.push(0); return r; }) : null;
+  var cash = cm ? cm.map(function (r) { return r.reduce(function (a, v) { return a + v; }, 0); }) : four(led.cash);
+  return { cash: cash, cr: four(led.cr), cm: cm };
+}
+function headCalc(brk, led, bal) {
+  var L = ledWork(led), c = slCore(L, brk, bal), adj = c.fromCash + c.fromCredit;
   var sum = function (a) { return (a || []).reduce(function (t, x) { return t + (Number(x) || 0); }, 0); }, credit = sum(led.cr);
-  return { group: adj > 0 ? 'A' : wrong > 0 ? 'P' : credit > 0 ? 'C' : 'N', adjustable: adj, fromCash: fromCash, fromCredit: fromCredit, wrong: wrong, taxDue: taxAll, heads: true, credit: credit, cash: sum(led.cash) };
+  return { group: adj > 0 ? 'A' : c.wrong > 0 ? 'P' : credit > 0 ? 'C' : 'N', adjustable: adj, fromCash: c.fromCash, fromCredit: c.fromCredit, wrong: c.wrong, taxDue: c.taxDue, heads: true, minor: !!L.cm, credit: credit, cash: sum(ledWork(led).cash) };
+}
+/** Cash ledger by minor head (only the rows that have money). */
+function cmTable(cm) {
+  var P = ['Tax', 'Interest', 'Penalty', 'Fee', 'Others'], rows = P.map(function (n, k) { return [n, cm.map(function (h) { return Number(h[k]) || 0; })]; }).filter(function (r) { return r[1].some(function (x) { return x > 0; }); });
+  if (!rows.length) return '';
+  return '<table class="bot cmt"><tr><th>Cash under</th><th>IGST</th><th>CGST</th><th>SGST</th><th>Cess</th></tr>' + rows.map(function (r) { return '<tr><td>' + r[0] + '</td>' + r[1].map(function (x) { return '<td>' + (x ? short(x) : '–') + '</td>'; }).join('') + '</tr>'; }).join('') + '</table>';
 }
 function ledgerCalc(o) {
   var bal = Math.max(0, Number(o.balance) || 0);
   if (o.brk && o.brk.h && o.led && o.led.cash) return headCalc(o.brk, o.led, bal);
+  if (o.led && o.led.cm && !(o.brk && o.brk.h)) return { group: 'B', adjustable: 0, fromCash: 0, fromCredit: 0, wrong: 0, taxDue: null, bo: true };
   if ((o.cash === '' || o.cash == null) && (o.credit === '' || o.credit == null)) return { group: 'U', adjustable: 0, fromCash: 0, fromCredit: 0, wrong: 0, taxDue: null };
   var cash = Number(o.cash) || 0, credit = Number(o.credit) || 0;
   var has = [o.tax, o.interest, o.penalty].some(function (x) { return x !== '' && x != null; });
@@ -722,7 +743,7 @@ function openSoG(i) {
 function soHow(d, g) {
   if (!d.how.length) return d.possible ? '' : (g.wrong ? '' : 'Nothing can be set off against this demand from what is left in the ledger.');
   return d.how.map(function (x) {
-    if (x[0] === 'note') return '<span class="amb">Credit can be used only after the break-up is known</span>';
+    if (x[0] === 'note') return '<span class="amb">' + (x[3] === 'break-up needed' ? 'Demand break-up not fetched from BOWeb yet – the set-off cannot be confirmed. Ask the Division Admin.' : 'Credit can be used only after the break-up is known') + '</span>';
     if (!x[1]) return x[0] + ' &#8377;' + inr(x[4]) + ' → ' + (x[3] === 'tax' ? 'tax part' : 'demand');
     return x[0] + ' ' + HN[x[1]] + ' &#8377;' + inr(x[4]) + ' → ' + HN[x[2]] + ' ' + x[3];
   }).join('<br>');
@@ -733,6 +754,7 @@ function renderSoG() {
   var L = g.ledger, mine = g.demands.filter(function (d) { return d.mine; }), d = g.demands.find(function (x) { return x.demandId === SO.dem; }) || mine[0] || g.demands[0];
   var h = '<div class="sec"><h4><i>' + ic('ledger') + '</i>Ledger<em>' + (g.src === 'BOWeb' ? 'BOWeb · ' : 'Entered by hand · ') + esc(g.asOn) + '</em></h4>';
   if (L.heads) h += '<table class="bot"><tr><th></th><th>IGST</th><th>CGST</th><th>SGST</th><th>Cess</th></tr>' + [['Cash', L.cash], ['Credit', L.cr]].map(function (r) { return '<tr><td>' + r[0] + '</td>' + r[1].map(function (x) { return '<td>' + (x ? short(x) : '–') + '</td>'; }).join('') + '</tr>'; }).join('') + '</table>';
+  if (L.heads && L.cm) h += cmTable(L.cm);
   else h += '<div class="soln"><span>Cash</span><b>&#8377;' + inr(L.cash[0]) + '</b></div><div class="soln"><span>Credit</span><b>&#8377;' + inr(L.cr[0]) + '</b></div>';
   if (L.spentAfter) h += '<div class="hint" style="margin-top:6px">&#8377;' + inr(L.spentAfter) + ' set off after this balance was read is already taken out.</div>';
   h += soStale(g) ? '<div style="margin-top:6px">' + soStale(g) + '</div>' : '';
@@ -744,7 +766,7 @@ function renderSoG() {
   h += '<div class="soln"><span>' + esc(d.demandId) + ' · ' + esc(d.date) + '</span><b>pending &#8377;' + short(d.balance) + '</b></div>' +
     '<div class="sobig"><span>Can set off now</span><b>&#8377;' + inr(d.possible) + '</b></div>';
   var how = soHow(d, g); if (how) h += '<div class="sohow"><b>How</b><br>' + how + '</div>';
-  if (g.wrong > 0) h += '<div class="sohow amb">Cash &#8377;' + inr(g.wrong) + ' is under another head – the taxpayer can move it with Form GST PMT-09, then it can be set off.</div>';
+  if (g.wrong > 0) h += '<div class="sohow amb">Cash &#8377;' + inr(g.wrong) + ' is under another head' + (g.ledger && g.ledger.cm ? ' or minor head (e.g. under Tax while the demand left is Interest / Penalty)' : '') + ' – it cannot be set off now. The taxpayer must first move it with Form GST PMT-09.</div>';
   var others = g.demands.filter(function (x) { return !x.mine; });
   if (others.length) h += '<div class="hint" style="margin-top:6px">' + others.map(function (x) { return esc(x.demandId) + ' is with ' + esc(x.allocName || x.sto); }).join(' · ') + ' – it uses the same ledger.</div>';
   h += '</div><div class="savebar"><button class="btn" style="background:#1E8A4C" onclick="openSoF(\'done\')">' + ic('check') + ' Set-off done</button><button class="btn sec2 red" onclick="openSoF(\'why\')">Can\'t set off</button></div>';
@@ -1032,9 +1054,9 @@ function resBox(r, c) {
   if (r.group === 'U') return '<div class="res U" style="margin:10px 0 0"><div class="h"><b>Ledger not checked yet</b></div></div>';
   var g = GROUPS[r.group], intPen = (Number(c.interest) || 0) + (Number(c.penalty) || 0), warn = '';
   if (r.group === 'A' && intPen > 0 && r.credit > r.fromCredit) warn = 'Interest + Penalty &#8377;' + inr(intPen) + ' cannot be paid from credit. Ask the taxpayer to pay it in cash.';
-  if (r.group === 'P' || (r.heads && r.wrong > 0)) warn = (warn ? warn + '<br>' : '') + 'Cash &#8377;' + inr(r.wrong) + ' is under a different head. Ask the taxpayer to transfer it with Form GST PMT-09, then adjust.';
+  if (r.group === 'P' || (r.heads && r.wrong > 0)) warn = (warn ? warn + '<br>' : '') + 'Cash &#8377;' + inr(r.wrong) + ' is under a different head' + (r.minor ? ' or minor head (e.g. Tax instead of Interest / Penalty)' : '') + '. It cannot be set off now – ask the taxpayer to transfer it with Form GST PMT-09, then adjust.';
   if (r.group === 'C') warn = 'Credit &#8377;' + inr(r.credit) + ' cannot be used: ' + (r.heads ? 'the demand left is interest / penalty, or the credit is under a head that cannot pay it (CGST credit cannot pay SGST and vice versa).' : 'the pending demand is interest / penalty.') + ' Ask for cash payment or use other recovery modes.';
-  if (r.group === 'B') warn = 'Enter the demand break-up (Tax / Interest / Penalty) below to know how much credit can be used.';
+  if (r.group === 'B') warn = r.bo ? 'The demand break-up has not been fetched from BOWeb yet, so the set-off cannot be confirmed. The Division Admin will upload it.' : 'Enter the demand break-up (Tax / Interest / Penalty) below to know how much credit can be used.';
   if (r.group === 'N') warn = 'No balance in the ledgers. Use other recovery modes.';
   return '<div class="res ' + r.group + '" style="margin:10px 0 0"><div class="h"><b>' + g[1].toUpperCase() + '</b>' + (r.group === 'A' ? '<span class="lg LA">Set off within ' + S.d.setoffDays + ' days</span>' : '') + '</div>' +
     (r.group === 'A' ? '<div class="amt">&#8377;' + inr(r.adjustable) + '</div><div class="ln"><span>From cash ledger</span><b>&#8377;' + inr(r.fromCash) + '</b></div>' +
@@ -1095,7 +1117,7 @@ function boBrkTable(b) {
 function boLedTable(l) {
   var sum = function (a) { return a.reduce(function (t, x) { return t + (Number(x) || 0); }, 0); };
   var row = function (n, a) { return '<tr><td>' + n + '</td>' + a.map(function (x) { return '<td>' + (x ? short(x) : '–') + '</td>'; }).join('') + '<td><b>' + short(sum(a)) + '</b></td></tr>'; };
-  return '<table class="bot"><tr><th></th><th>IGST</th><th>CGST</th><th>SGST</th><th>Cess</th><th>Total</th></tr>' + row('Cash', l.cash) + row('Credit', l.cr || [0, 0, 0, 0]) + '</table>';
+  return '<table class="bot"><tr><th></th><th>IGST</th><th>CGST</th><th>SGST</th><th>Cess</th><th>Total</th></tr>' + row('Cash', l.cash) + row('Credit', l.cr || [0, 0, 0, 0]) + '</table>' + (l.cm ? cmTable(l.cm) : '');
 }
 
 /* ---------------- Unit Head / Admin ---------------- */
@@ -1986,7 +2008,7 @@ function boParseBrk(rows) {
   rows.slice(hi + 2).forEach(function (r) {
     var id = String(r[di] || '').trim(); if (!id) return;
     var h = ['I', 'C', 'S', 'X'].map(function (k) { return heads[k] ? heads[k].map(function (c) { return c == null ? 0 : r[c]; }) : [0, 0, 0, 0, 0]; });
-    out.push([String(r[gi] || '').trim(), id].concat(h).concat([si >= 0 ? String(r[si] || '') : null, fi >= 0 ? boDay(r[fi]) : '']));
+    out.push([String(r[gi] || '').trim(), id].concat(h).concat([si >= 0 ? String(r[si] || '') : null, fi >= 0 ? (boWhen(r[fi]) || boDay(r[fi])) : '']));
   });
   return out;
 }
@@ -2016,6 +2038,55 @@ function boParseLed(rows) {
   });
   return out;
 }
+/** Date cell from the tools → 'dd/mm/yyyy hh:mm'. Excel may have read dd/mm as mm/dd: take the reading closest to today (not in the future). */
+function boWhen(v) {
+  var p = function (n) { return ('0' + n).slice(-2); }, d = null, alt = null, now = Date.now() + 864e5;
+  if (typeof v === 'number' && v > 30000) { var t = new Date(Math.round((v - 25569) * 864e5)); d = [t.getUTCDate(), t.getUTCMonth() + 1, t.getUTCFullYear(), t.getUTCHours(), t.getUTCMinutes()]; alt = [d[1], d[0]].concat(d.slice(2)); }
+  else { var x = String(v == null ? '' : v).match(/(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{2}))?/); if (!x) return ''; d = [+x[1], +x[2], +x[3], +(x[4] || 12), +(x[5] || 0)]; }
+  var ms = function (a) { return a && a[1] >= 1 && a[1] <= 12 && a[0] >= 1 && a[0] <= 31 ? new Date(a[2], a[1] - 1, a[0], a[3], a[4]).getTime() : null; };
+  var a = ms(d), b = ms(alt);
+  if (b != null && b <= now && (a == null || a > now || b > a)) d = alt;
+  return p(d[0]) + '/' + p(d[1]) + '/' + d[2] + ' ' + p(d[3]) + ':' + p(d[4]);
+}
+/** Combined BOWeb Fetcher file: sheets "CREDIT LEDGER" (IGST, CGST, SGST/UTGST, CESS) + "CASH LEDGER" (head-wise Total) → [gstin, [cash I,C,S,X], [credit I,C,S,X], fetchedOn] */
+function boParseCombo(X, wb) {
+  var get = function (n) { return X.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: '' }); };
+  var hdr = function (rows, test) { return rows.findIndex(function (r, i) { var k = r.map(boKey); return i < 10 && k.indexOf('gstin') >= 0 && test(k); }); };
+  var crN = null, caN = null;
+  wb.SheetNames.forEach(function (n) {
+    var rows = get(n);
+    if (!crN && hdr(rows, function (k) { return k.some(function (x) { return x.indexOf('creditledger') >= 0; }); }) >= 0) crN = n;
+    else if (!caN && /cash/i.test(n) && hdr(rows, function (k) { return k.some(function (x) { return /^integrated/.test(x); }); }) >= 0) caN = n;
+  });
+  if (!crN || !caN) return null;
+  var cr = get(crN), ca = get(caN), out = [], cash = {};
+  var hc = hdr(ca, function (k) { return k.some(function (x) { return /^integrated/.test(x); }); }), top = ca[hc].map(boKey), sub = (ca[hc + 1] || []).map(boKey), tot = {};
+  var mc = {};                                               // minor-head columns: tax, interest, penalty, fee, others
+  top.forEach(function (k, i) { var h = /^integrated/.test(k) ? 0 : /^central/.test(k) ? 1 : /^state/.test(k) ? 2 : /^cess/.test(k) ? 3 : -1; if (h < 0 || tot[h] != null) return;
+    var c = {}; for (var j = i; j < i + 7; j++) { if (sub[j] === 'total') { tot[h] = j; break; } if (c[sub[j]] == null) c[sub[j]] = j; }
+    mc[h] = ['tax', 'interest', 'penalty', 'fee', 'others'].map(function (f) { return c[f]; }); });
+  if ([0, 1, 2].some(function (h) { return tot[h] == null; })) throw 'CASH LEDGER: the heads Integrated / Central / State/UT Tax with a "Total" column were not found.';
+  var cs = top.indexOf('status'), cf = top.findIndex(function (k) { return k.indexOf('fetched') === 0; });
+  ca.slice(hc + 2).forEach(function (r) {
+    var g = String(r[0] || '').trim().toUpperCase(); if (!/^[0-9A-Z]{15}$/.test(g)) return;
+    if (cs >= 0 && !/^done/i.test(String(r[cs]).trim())) return;
+    var cm = [0, 1, 2, 3].map(function (h) { return (mc[h] || []).map(function (c) { return c == null ? 0 : r[c]; }).concat([0, 0, 0, 0, 0]).slice(0, 5); });
+    var full = [0, 1, 2].every(function (h) { return mc[h] && mc[h].every(function (c) { return c != null; }); });
+    cash[g] = { v: [0, 1, 2, 3].map(function (h) { return tot[h] == null ? 0 : r[tot[h]]; }), cm: full ? cm : null, on: cf >= 0 ? boWhen(r[cf]) : '' };
+  });
+  var hk = hdr(cr, function (k) { return k.some(function (x) { return x.indexOf('creditledger') >= 0; }); }), ktop = cr[hk].map(boKey), ksub = (cr[hk + 1] || []).map(boKey), col = {};
+  ksub.forEach(function (w, j) { w = w.replace(/[^a-z]/g, ''); var h = /^i(gst)?$/.test(w) ? 0 : /^c(gst)?$/.test(w) ? 1 : /^(s|sgst|utgst|sgstutgst)$/.test(w) ? 2 : w === 'cess' ? 3 : -1; if (h >= 0 && col[h] == null) col[h] = j; });
+  if ([0, 1, 2].some(function (h) { return col[h] == null; })) throw 'CREDIT LEDGER: the columns IGST, CGST, SGST/UTGST, CESS were not found.';
+  var ks = ktop.indexOf('status'), kf = ktop.findIndex(function (k) { return k.indexOf('fetched') === 0; });
+  CF.noCash = 0;
+  cr.slice(hk + 2).forEach(function (r) {
+    var g = String(r[0] || '').trim().toUpperCase(); if (!/^[0-9A-Z]{15}$/.test(g)) return;
+    if (ks >= 0 && !/^done/i.test(String(r[ks]).trim())) return;            // not fetched – keep the earlier balance
+    if (!cash[g]) { CF.noCash++; return; }                                  // cash not fetched for this GSTIN – left out
+    out.push([g, cash[g].v, [0, 1, 2, 3].map(function (h) { return col[h] == null ? 0 : r[col[h]]; }), cash[g].on || (kf >= 0 ? boWhen(r[kf]) : ''), cash[g].cm]);
+  });
+  return out;
+}
 function boFileChosen(k, inp) {
   var f = inp.files && inp.files[0]; if (!f) return;
   $('boName_' + k).textContent = f.name; $('boPrev_' + k).innerHTML = ''; busy(true);
@@ -2027,7 +2098,8 @@ function boFileChosen(k, inp) {
         var rows = X.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: '' });
         data = k === 'brk' ? boParseBrk(rows) : boParseLed(rows); return !!data;
       });
-      if (!data) throw k === 'brk' ? 'No sheet with the columns GSTIN and Demand ID (and the heads Integrated / Central / State/UT Tax / Cess) found.' : 'No sheet with GSTIN and "Electronic Cash Ledger" / "Electronic Credit Ledger" found.';
+      if (!data && k === 'led') data = boParseCombo(X, wb);              // BOWeb Fetcher file (CREDIT LEDGER + CASH LEDGER sheets)
+      if (!data) throw k === 'brk' ? 'No sheet with the columns GSTIN and Demand ID (and the heads Integrated / Central / State/UT Tax / Cess) found.' : 'No sheet with GSTIN and "Electronic Cash Ledger" / "Electronic Credit Ledger" found (or the sheets CREDIT LEDGER and CASH LEDGER of the BOWeb Fetcher file).';
       if (!data.length) throw 'The sheet has no rows below the header.';
       BO[k] = data;
       return api('boUpload', S.pin, k, data, false);

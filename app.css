@@ -860,3 +860,4 @@ input.bad{border-color:#C33441!important;background:#FFF7F8!important;color:#A11
 
 /* v2.40 corrected categories */
 .cfl{margin:10px 0 0;font-size:12.5px}.cfl summary{cursor:pointer;font-weight:600;color:#1F4E79;padding:4px 0}.cfl small{color:#777}
+.bot.cmt{margin-top:6px}.bot.cmt th:first-child{text-align:left;font-weight:600}
