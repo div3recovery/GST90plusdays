@@ -1,5 +1,5 @@
 /* STO Recovery App – Gandhinagar Division · version 2 · Developed by Mehul Ranavasiya */
-var APP_VER = '2.42', API_NEED = '2.42';   // API_NEED = version of Code.gs this app needs
+var APP_VER = '2.43', API_NEED = '2.43';   // API_NEED = version of Code.gs this app needs
 var API_URL = (window.APP_CONFIG && window.APP_CONFIG.apiUrl) || '';
 var S = { meta: null, role: '', unit: '', sto: '', pin: '', by: '', d: null, stack: [], screen: '', head: null, cur: null,
           catF: '', ledF: 'todo', listMode: 'rec', listF: 'all', catSel: '', recMode: '', actType: '', fld: {} };
@@ -2905,10 +2905,10 @@ function openSoRep() {
     renderSoRep();
   }).catch(function (e) { busy(false); toast(String(e)); });
 }
-function srDays() { var d = SR.d.days, i = d.findIndex(function (x) { return x.open || x.nw || x.done || x.why || x.lost || x.close; }); return i < 0 ? d.slice(-1) : d.slice(i); }
+function srDays() { var d = SR.d.days, i = d.findIndex(function (x) { return x.open || x.nw || x.done || x.why || x.lost || x.adj || x.close; }); return i < 0 ? d.slice(-1) : d.slice(i); }
 function srF(list) { return SR.unit === 'all' ? list : list.filter(function (x) { return x.unit === SR.unit; }); }
 function srTot() {
-  var d = SR.d; if (SR.unit === 'all') { var t = d.sum; return { possible: t.opening + t.nw, done: t.done, why: t.why, lost: t.lost, open: t.closing }; }
+  var d = SR.d; if (SR.unit === 'all') { var t = d.sum; return { possible: Math.max(0, t.opening + t.nw - (t.adj || 0)), done: t.done, why: t.why, lost: t.lost, open: t.closing }; }
   var u = d.units.find(function (x) { return x.unit === SR.unit; }) || {}; return { possible: u.possible || 0, done: u.done || 0, why: u.why || 0, lost: u.lost || 0, open: u.open || 0 };
 }
 function srChart(days) {
@@ -2934,13 +2934,13 @@ function renderSoRep() {
   h += '<div class="srt"><div><span>Became possible</span><b>&#8377;' + short(t.possible) + '</b><small>' + esc(d.monthLabel) + '</small></div>' +
     '<div class="g"><span>Set off</span><b>&#8377;' + short(t.done) + '</b><small>' + pc + '%' + (SR.unit === 'all' && d.entries ? ' · ' + d.confirmed + ' of ' + d.entries + ' entries confirmed by BOWeb' : '') + '</small></div>' +
     '<div class="a"><span>Reason given</span><b>&#8377;' + short(t.why) + '</b><small>' + srF(d.why).length + ' GSTINs</small></div>' +
-    '<div class="r"><span>Lost</span><b>&#8377;' + short(t.lost) + '</b><small>' + lost.length + ' GSTINs</small></div>' +
+    '<div class="r"><span>Lost</span><b>&#8377;' + short(t.lost) + '</b><small>' + lost.length + ' GSTINs · ledger used, demand not reduced, no reason</small></div>' +
     '<div class="r"><span>Still open</span><b>&#8377;' + short(t.open) + '</b><small>' + op.length + ' GSTINs · ' + o3.length + ' over 3 days</small></div></div>';
   if (SR.unit === 'all') {
-    h += '<div class="csec">Day by day <span>Opening + New − Set off − Reason − Lost = Closing</span></div>' + srChart(d.days) +
-      '<div class="srw"><table class="srtb"><tr><th>Date</th><th>Opening</th><th>+ New</th><th>− Set off</th><th>− Reason</th><th>− Lost</th><th>Closing</th></tr>' +
-      srDays().slice().reverse().map(function (x) { return '<tr><td>' + dmy(x.date).slice(0, 5) + '</td><td>' + short(x.open) + '</td><td>' + (x.nw ? short(x.nw) : '–') + '</td><td class="g">' + (x.done ? short(x.done) : '–') + '</td><td>' + (x.why ? short(x.why) : '–') + '</td><td class="r">' + (x.lost ? short(x.lost) : '–') + '</td><td><b>' + short(x.close) + '</b></td></tr>'; }).join('') +
-      '<tr class="t"><td>' + esc(d.monthLabel) + '</td><td>' + short(d.sum.opening) + '</td><td>' + short(d.sum.nw) + '</td><td>' + short(d.sum.done) + '</td><td>' + short(d.sum.why) + '</td><td>' + short(d.sum.lost) + '</td><td>' + short(d.sum.closing) + '</td></tr></table></div>';
+    h += '<div class="csec">Day by day <span>Opening + New − Set off − Reason − Lost − Revised = Closing</span></div>' + srChart(d.days) +
+      '<div class="srw"><table class="srtb"><tr><th>Date</th><th>Opening</th><th>+ New</th><th>− Set off</th><th>− Reason</th><th>− Lost</th><th>− Revised</th><th>Closing</th></tr>' +
+      srDays().slice().reverse().map(function (x) { return '<tr><td>' + dmy(x.date).slice(0, 5) + '</td><td>' + short(x.open) + '</td><td>' + (x.nw ? short(x.nw) : '–') + '</td><td class="g">' + (x.done ? short(x.done) : '–') + '</td><td>' + (x.why ? short(x.why) : '–') + '</td><td class="r">' + (x.lost ? short(x.lost) : '–') + '</td><td>' + (x.adj ? short(x.adj) : '–') + '</td><td><b>' + short(x.close) + '</b></td></tr>'; }).join('') +
+      '<tr class="t"><td>' + esc(d.monthLabel) + '</td><td>' + short(d.sum.opening) + '</td><td>' + short(d.sum.nw) + '</td><td>' + short(d.sum.done) + '</td><td>' + short(d.sum.why) + '</td><td>' + short(d.sum.lost) + '</td><td>' + short(d.sum.adj || 0) + '</td><td>' + short(d.sum.closing) + '</td></tr></table></div>';
   }
   var tbl = function (rows, first) {
     return '<div class="srw"><table class="srtb"><tr><th class="l">' + first + '</th><th>Possible</th><th>Set off</th><th>%</th><th>Reason</th><th>Lost</th><th>Open</th></tr>' + rows.map(function (x) {
@@ -2964,8 +2964,8 @@ function soRepRows() {
   var d = SR.d, t = srTot();
   return {
     sum: [['Set-off report', (d.scopeUnit || (S.meta && S.meta.division) || 'Division') + (SR.unit !== 'all' ? ' · ' + SR.unit : '')], ['Month', d.monthLabel], ['As on', d.asOn], ['Last BOWeb upload', d.lastUpload || '–'], [],
-      ['Became possible (Rs)', t.possible], ['Set off (Rs)', t.done], ['Reason given (Rs)', t.why], ['Lost (Rs)', t.lost], ['Still open (Rs)', t.open], ['Set-off entries this month', d.entries], ['Confirmed by BOWeb', d.confirmed]],
-    days: [['Date', 'Opening', 'New', 'Set off', 'Reason given', 'Lost', 'Closing']].concat(srDays().map(function (x) { return [dmy(x.date), x.open, x.nw, x.done, x.why, x.lost, x.close]; })),
+      ['Became possible (Rs)', t.possible], ['Set off (Rs)', t.done], ['Reason given (Rs)', t.why], ['Lost (Rs) – ledger used, demand not reduced, no reason', t.lost], ['Revised (Rs) – demand paid / reduced or figure re-worked', SR.unit === 'all' ? (d.sum.adj || 0) : 0], ['Still open (Rs)', t.open], ['Set-off entries this month', d.entries], ['Confirmed by BOWeb', d.confirmed]],
+    days: [['Date', 'Opening', 'New', 'Set off', 'Reason given', 'Lost', 'Revised', 'Closing']].concat(srDays().map(function (x) { return [dmy(x.date), x.open, x.nw, x.done, x.why, x.lost, x.adj || 0, x.close]; })),
     units: [['Unit', 'Possible', 'Set off', 'Reason given', 'Lost', 'Open']].concat(d.units.map(function (x) { return [x.unit, x.possible, x.done, x.why, x.lost, x.open]; })),
     stos: [['Unit', 'STO', 'Name', 'Possible', 'Set off', 'Reason given', 'Lost', 'Open']].concat(srF(d.stos).map(function (x) { return [x.unit, x.sto, x.name, x.possible, x.done, x.why, x.lost, x.open]; })),
     why: [['Unit', 'STO', 'GSTIN', 'Taxpayer', 'Reason', 'Remark', 'By', 'On', 'Amount']].concat(srF(d.why).map(function (x) { return [x.unit, x.sto, x.gstin, x.name, x.reason, x.remark, x.by, dmy(x.on), x.amount]; })),
@@ -2990,7 +2990,7 @@ function soRepPdf() {
   var r = soRepRows();
   H.push(rvHead({}, 'Set-off Report · ' + esc(scope), 'Ledger set-off · GSTIN-wise from the BOWeb ledger', 'Month: <b>' + esc(d.monthLabel) + '</b><br>As on: <b>' + esc(d.asOn) + '</b><br>Last upload: <b>' + esc(d.lastUpload || '–') + '</b>'));
   H.push(rvH2('A', 'At a glance') + '<div class="k k5">' + rvK('Became possible', rvR(t.possible)) + rvK('Set off', rvR(t.done), t.possible ? Math.round(t.done * 100 / t.possible) + '%' : '') + rvK('Reason given', rvR(t.why)) + rvK('Lost', '<span class="red">' + rvR(t.lost) + '</span>') + rvK('Still open', rvR(t.open)) + '</div>');
-  if (SR.unit === 'all') H.push(rvH2('B', 'Day by day', 'Opening + New − Set off − Reason − Lost = Closing') + tb(r.days, 1));
+  if (SR.unit === 'all') H.push(rvH2('B', 'Day by day', 'Opening + New − Set off − Reason − Lost − Revised = Closing') + tb(r.days, 1));
   if (SR.unit === 'all' && !d.scopeUnit) H.push(rvH2('C', 'Unit-wise') + tb(r.units, 1));
   H.push(rvH2('D', 'STO-wise') + tb(r.stos, 3));
   H.push(rvH2('E', 'Reasons given') + (r.why.length > 1 ? tb(r.why.map(function (x) { return x.slice(0, 8).concat([x[8]]); }), 8) : '<div class="mut">None</div>'));
